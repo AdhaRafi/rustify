@@ -9,6 +9,7 @@ mod equalizer;
 mod i18n;
 mod instance;
 mod media;
+mod mini_widget;
 mod model;
 mod stage;
 mod theme_studio;
@@ -75,6 +76,7 @@ struct Rustify {
     glow: Option<ImageId>,
     login_since: Option<f64>,
     css: css::CssWatcher,
+    mini: mini_widget::MiniWidget,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -118,6 +120,15 @@ impl Rustify {
         }
         if show {
             if let Some(w) = &self.window {
+                if self.mini.active {
+                    let pos = self.mini.exit(w);
+                    if let Some(d) = self.desk.as_mut() {
+                        if pos.is_some() {
+                            d.extra.mini_pos = pos;
+                            d.save();
+                        }
+                    }
+                }
                 w.set_visible(true);
                 w.set_minimized(false);
                 w.focus_window();
@@ -350,6 +361,10 @@ impl App for Rustify {
         }
     }
     fn frame_limit(&self) -> Option<Duration> {
+        if self.mini.active {
+            // Smooth 60fps only when actively morphing/scrubbing; low-power wakeups handle idle ticks.
+            return Some(Duration::from_micros(16_666));
+        }
         self.desk.as_ref().and_then(|d| {
             if d.extra.eco {
                 Some(Duration::from_micros(33333))
@@ -383,7 +398,6 @@ impl App for Rustify {
         }
     }
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
-        ctx.request_repaint_after(Duration::from_millis(400));
         self.sync_tray_visibility();
         self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
@@ -420,11 +434,52 @@ impl App for Rustify {
         css::set_active(effective_theme);
         css::apply_to_context(ctx, ACCENT);
         if let Some(d) = self.desk.as_mut() {
-            d.tick(ctx);
-            d.shell(ctx, self.glow.unwrap());
-            d.windows(self.window.as_deref());
+            if self.mini.active {
+                // Lightweight tick + mini widget only (skip full shell, pages, shelves, equalizer, canvas)
+                d.v.expanded = false;
+                d.tick_mini(ctx);
+                let act = self
+                    .mini
+                    .draw(ctx, d, self.glow.unwrap(), self.window.as_deref());
+                match act {
+                    mini_widget::MiniAction::RestoreFull => {
+                        if let Some(w) = &self.window {
+                            if let Some(pos) = self.mini.exit(w) {
+                                d.extra.mini_pos = Some(pos);
+                                d.save();
+                            }
+                        }
+                    }
+                    mini_widget::MiniAction::MinimizeTaskbar => {
+                        if let Some(w) = &self.window {
+                            if let Some(pos) = self.mini.exit(w) {
+                                d.extra.mini_pos = Some(pos);
+                                d.save();
+                            }
+                            w.set_minimized(true);
+                        }
+                    }
+                    mini_widget::MiniAction::None => {}
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(400));
+                d.tick(ctx);
+                d.shell(ctx, self.glow.unwrap());
+                d.windows(self.window.as_deref());
+                if let Some(w) = &self.window {
+                    let want_mini = chrome::controls(ctx, w, d.extra.mini_on_minimize);
+                    if want_mini {
+                        d.v.expanded = false;
+                        d.v.pane = Pane::None;
+                        self.mini.enter(w, d.extra.mini_pos);
+                    }
+                }
+            }
             if d.v.logout {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
+                    if let Some(w) = &self.window {
+                        let _ = self.mini.exit(w);
+                    }
                     d.shutdown(ctx);
                     self.desk = None;
                     self.auth = Auth::Start(tr("Sign in to listen on this device."));
@@ -435,11 +490,12 @@ impl App for Rustify {
                 }
             }
         } else {
+            ctx.request_repaint_after(Duration::from_millis(400));
             background(ctx, self.glow.unwrap(), 0x8056fa);
-            self.login_screen(ctx)
-        }
-        if let Some(w) = &self.window {
-            chrome::controls(ctx, w)
+            self.login_screen(ctx);
+            if let Some(w) = &self.window {
+                let _ = chrome::controls(ctx, w, false);
+            }
         }
     }
     fn file_dropped(&mut self, _: &mut Context, p: &std::path::Path) {
@@ -501,6 +557,7 @@ fn run_app() -> Result<(), String> {
         glow: None,
         login_since: None,
         css: css::CssWatcher::new(css::default_css_path()),
+        mini: mini_widget::MiniWidget::default(),
     };
     let result = run(
         Options {

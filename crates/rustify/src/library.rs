@@ -884,6 +884,14 @@ impl Desk {
         if self.setting_switch(ui, tr("Compact sidebar"), self.extra.compact) {
             self.extra.compact ^= true
         }
+        if self.setting_switch(ui, tr("Mini widget on minimize"), self.extra.mini_on_minimize) {
+            self.extra.mini_on_minimize ^= true;
+            self.save();
+        }
+        para(
+            ui,
+            tr("Shrink into a floating Liquid Glass mini player instead of minimizing to the taskbar."),
+        );
         if self.setting_switch(ui, tr("Custom CSS (hot-reload)"), self.extra.custom_css) {
             self.extra.custom_css ^= true;
             self.save();

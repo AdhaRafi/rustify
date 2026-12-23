@@ -1315,6 +1315,12 @@ impl Desk {
         }
     }
     pub fn tick(&mut self, ctx: &mut Context) {
+        self.tick_mode(ctx, false);
+    }
+    pub fn tick_mini(&mut self, ctx: &mut Context) {
+        self.tick_mode(ctx, true);
+    }
+    fn tick_mode(&mut self, ctx: &mut Context, mini_mode: bool) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
         if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
@@ -1658,16 +1664,18 @@ impl Desk {
             || self.v.pending_play.is_some()
             || self.v.history_loading
             || self.audio.audio_loading;
-        let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
-            20
-        } else if busy {
-            35
-        } else if self.audio.is_playing() {
-            125
-        } else {
-            420
-        };
-        ctx.request_repaint_after(Duration::from_millis(delay))
+        if !mini_mode {
+            let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
+                20
+            } else if busy {
+                35
+            } else if self.audio.is_playing() {
+                125
+            } else {
+                420
+            };
+            ctx.request_repaint_after(Duration::from_millis(delay));
+        }
     }
     fn sync_canvas(&mut self, ctx: &mut Context) {
         let uri = self

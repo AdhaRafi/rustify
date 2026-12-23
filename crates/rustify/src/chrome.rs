@@ -1,4 +1,11 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static MINI_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_mini_mode(on: bool) {
+    MINI_MODE.store(on, Ordering::Relaxed);
+}
 
 #[cfg(windows)]
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -65,6 +72,9 @@ unsafe extern "system" fn test_frame(
         let _ = RemoveWindowSubclass(hwnd, Some(test_frame), id);
     }
     if msg == WM_NCHITTEST {
+        if MINI_MODE.load(Ordering::Relaxed) {
+            return DefSubclassProc(hwnd, msg, wp, lp);
+        }
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() {
             let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.;
@@ -97,10 +107,11 @@ unsafe extern "system" fn test_frame(
 }
 
 #[cfg(windows)]
-pub fn controls(ctx: &mut Context, w: &Window) {
+pub fn controls(ctx: &mut Context, w: &Window, mini_on_minimize: bool) -> bool {
     if w.fullscreen().is_some() {
-        return;
+        return false;
     }
+    let mut enter_mini = false;
     let a = ctx.screen;
     let id = Id::new("chrome");
     let layer = ctx.layer(id, Order::Bar);
@@ -116,7 +127,15 @@ pub fn controls(ctx: &mut Context, w: &Window) {
         WHITE,
     );
     for (n, (col, label, i)) in [
-        (0xffc457, "Minimize window", Icon::Minus),
+        (
+            0xffc457,
+            if mini_on_minimize {
+                "Mini widget"
+            } else {
+                "Minimize window"
+            },
+            Icon::Minus,
+        ),
         (0x58dc8e, "Maximize window", Icon::Expand),
         (0xff6968, "Close window", Icon::Close),
     ]
@@ -133,7 +152,13 @@ pub fn controls(ctx: &mut Context, w: &Window) {
         }
         if r.clicked() {
             match n {
-                0 => w.set_minimized(true),
+                0 => {
+                    if mini_on_minimize {
+                        enter_mini = true;
+                    } else {
+                        w.set_minimized(true);
+                    }
+                }
                 1 => w.set_maximized(!w.is_maximized()),
                 _ => ui
                     .ctx
@@ -142,10 +167,13 @@ pub fn controls(ctx: &mut Context, w: &Window) {
             }
         }
     }
+    enter_mini
 }
 
 #[cfg(not(windows))]
-pub fn controls(_ctx: &mut Context, _w: &Window) {}
+pub fn controls(_ctx: &mut Context, _w: &Window, _mini_on_minimize: bool) -> bool {
+    false
+}
 
 /// Custom tree app icon embedded for window, taskbar, setup, and system tray.
 pub fn app_icon() -> rust_glass::WindowIcon {

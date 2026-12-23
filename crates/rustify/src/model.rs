@@ -327,6 +327,10 @@ pub struct Extras {
     pub custom_css: bool,
     #[serde(default)]
     pub theme: theme_studio::ThemePrefs,
+    #[serde(default = "default_true")]
+    pub mini_on_minimize: bool,
+    #[serde(default)]
+    pub mini_pos: Option<(i32, i32)>,
     pub skip_dj_speech: bool,
     #[serde(default)]
     pub dj_access: Option<bool>,
@@ -363,6 +367,9 @@ pub struct Extras {
     pub eq_name: Option<String>,
     #[serde(default)]
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
+}
+fn default_true() -> bool {
+    true
 }
 fn normal_size() -> usize {
     1
