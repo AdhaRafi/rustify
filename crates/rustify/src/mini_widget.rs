@@ -21,6 +21,8 @@ pub struct MiniWidget {
     pub expanded: bool,
     pub animating: bool,
     leave_at: Option<f64>,
+    trim_at: Option<f64>,
+    last_track_uri: String,
     scrubbing: bool,
     scrub_value: f32,
     last_cover_click: f64,
@@ -53,6 +55,8 @@ impl MiniWidget {
         self.expanded = false;
         self.animating = false;
         self.leave_at = None;
+        self.trim_at = Some(0.0);
+        self.last_track_uri.clear();
         self.scrubbing = false;
 
         crate::chrome::set_mini_mode(true);
@@ -88,6 +92,8 @@ impl MiniWidget {
         self.expanded = false;
         self.animating = false;
         self.leave_at = None;
+        self.trim_at = None;
+        self.last_track_uri.clear();
         self.scrubbing = false;
 
         crate::chrome::set_mini_mode(false);
@@ -170,6 +176,24 @@ impl MiniWidget {
             .as_ref()
             .map(|t| t.art.clone())
             .filter(|a| !a.sources.is_empty());
+
+        // Evict old artwork on track change & trim Windows working set once the small
+        // swapchain has replaced full-window GPU render targets.
+        let cur_uri = track.as_ref().map(|t| t.uri.as_str()).unwrap_or("");
+        if cur_uri != self.last_track_uri {
+            self.last_track_uri = cur_uri.to_owned();
+            desk.art.trim_for_mini(ctx, art.as_ref());
+            self.trim_at = Some(ctx.time + 0.45);
+        }
+        if let Some(at) = self.trim_at {
+            if at == 0.0 {
+                self.trim_at = Some(ctx.time + 0.45);
+            } else if ctx.time >= at {
+                self.trim_at = None;
+                desk.art.trim_for_mini(ctx, art.as_ref());
+                crate::native::trim_working_set();
+            }
+        }
         let cover_color = track
             .as_ref()
             .and_then(|t| t.color.or_else(|| desk.art.color(&t.art)))

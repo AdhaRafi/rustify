@@ -29,6 +29,27 @@ pub fn tune_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn tune_allocator() {}
 
+/// Releases freed heap and cold pages back to Windows (matching what the OS
+/// does automatically on a standard taskbar minimize).
+#[cfg(windows)]
+pub fn trim_working_set() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(
+            process: isize,
+            min_size: usize,
+            max_size: usize,
+        ) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_working_set() {}
+
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn pick_folder() -> Option<String> {
     use std::process::Command;

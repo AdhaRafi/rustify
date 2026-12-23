@@ -846,6 +846,32 @@ impl Art {
         }
         *self = Self::default();
     }
+
+    /// Evicts all cached album covers except the currently playing track's artwork
+    /// so Mini-Widget mode stays ultra-lightweight in RAM and GPU memory.
+    pub fn trim_for_mini(&mut self, ctx: &mut Context, keep: Option<&ImageSet>) {
+        let keep_urls: HashSet<&str> = keep
+            .map(|set| set.sources.iter().map(|s| s.url.as_str()).collect())
+            .unwrap_or_default();
+        self.previous = None;
+        let drop_keys: Vec<String> = self
+            .images
+            .iter()
+            .filter(|(url, e)| {
+                !keep_urls.contains(url.as_str()) && Some(e.blur) != self.wall
+            })
+            .map(|(url, _)| url.clone())
+            .collect();
+        for key in drop_keys {
+            if let Some(e) = self.images.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(e.bytes);
+                ctx.remove_image(e.id);
+                ctx.remove_image(e.blur);
+            }
+        }
+        self.pending.retain(|u| keep_urls.contains(u.as_str()));
+        self.images.shrink_to_fit();
+    }
     pub fn trim(&mut self, ctx: &mut Context) {
         while self.bytes > ART_BUDGET || self.images.len() > 160 {
             let Some(key) = self
@@ -1289,6 +1315,27 @@ mod tests {
         art.clear(&mut ctx);
         assert_eq!(art.bytes, 0);
         assert!(art.images.is_empty() && art.wall.is_none());
+    }
+
+    #[test]
+    fn artwork_trim_for_mini_evicts_non_playing_covers() {
+        let mut ctx = Context::new();
+        let mut art = Art::default();
+        for key in ["active", "a", "b", "c", "d"] {
+            let image = (1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4]);
+            art.insert(&mut ctx, key.into(), Some(image));
+        }
+        let keep = ImageSet {
+            sources: vec![ImageSource {
+                url: "active".into(),
+                width: Some(250),
+                height: Some(250),
+            }],
+        };
+        art.trim_for_mini(&mut ctx, Some(&keep));
+        assert_eq!(art.images.len(), 1);
+        assert!(art.images.contains_key("active"));
+        assert_eq!(art.bytes, 4 + 80 * 80 * 4);
     }
 
     #[test]

@@ -471,6 +471,14 @@ impl App for Rustify {
                     if want_mini {
                         d.v.expanded = false;
                         d.v.pane = Pane::None;
+                        d.movie.release_video(ctx);
+                        let cur_art = d
+                            .audio
+                            .now_playing
+                            .as_ref()
+                            .map(|t| t.art.clone())
+                            .filter(|a| !a.sources.is_empty());
+                        d.art.trim_for_mini(ctx, cur_art.as_ref());
                         self.mini.enter(w, d.extra.mini_pos);
                     }
                 }
