@@ -10,18 +10,22 @@ use rust_glass::{
 use rustify_player::RepeatMode;
 use std::time::Duration;
 
-pub const CARD_W: f32 = 364.0;
-pub const CARD_H: f32 = 296.0;
-const QUEUE_ROW_H: f32 = 44.0;
-const MAX_QUEUE_ROWS: usize = 4;
+pub const CARD_W: f32 = 312.0;
+pub const COMPACT_H: f32 = 202.0;
+pub const HOVER_H: f32 = 248.0;
+const QUEUE_ROW_H: f32 = 40.0;
+const MAX_QUEUE_ROWS: usize = 3;
+const COLLAPSE_GRACE_SECS: f64 = 0.34;
 
 #[derive(Default)]
 pub struct MiniWidget {
     pub active: bool,
+    pub hovered: bool,
     pub queue_open: bool,
+    leave_at: Option<f64>,
     trim_at: Option<f64>,
     last_track_uri: String,
-    last_queue_rows: usize,
+    last_target_h: f32,
     scrubbing: bool,
     scrub_value: f32,
     last_cover_click: f64,
@@ -38,17 +42,20 @@ pub enum MiniAction {
     MinimizeTaskbar,
 }
 
-pub fn card_height(queue_open: bool, upcoming_count: usize) -> f32 {
+pub fn target_card_height(hovered: bool, queue_open: bool, upcoming_count: usize) -> f32 {
+    if !hovered {
+        return COMPACT_H;
+    }
     if !queue_open {
-        return CARD_H;
+        return HOVER_H;
     }
     let rows = upcoming_count.min(MAX_QUEUE_ROWS);
     let extra = if rows == 0 {
-        42.0
+        36.0
     } else {
-        rows as f32 * QUEUE_ROW_H + 14.0
+        rows as f32 * QUEUE_ROW_H + 10.0
     };
-    CARD_H + extra
+    HOVER_H + extra
 }
 
 impl MiniWidget {
@@ -64,16 +71,18 @@ impl MiniWidget {
         self.saved_pos = w.outer_position().ok();
 
         self.active = true;
+        self.hovered = false;
         self.queue_open = false;
+        self.leave_at = None;
         self.trim_at = Some(0.0);
         self.last_track_uri.clear();
-        self.last_queue_rows = 0;
+        self.last_target_h = COMPACT_H;
         self.scrubbing = false;
 
         crate::chrome::set_mini_mode(true);
         w.set_resizable(false);
-        w.set_min_inner_size(Some(LogicalSize::new(CARD_W, CARD_H)));
-        let _ = w.request_inner_size(LogicalSize::new(CARD_W, CARD_H));
+        w.set_min_inner_size(Some(LogicalSize::new(CARD_W, COMPACT_H)));
+        let _ = w.request_inner_size(LogicalSize::new(CARD_W, COMPACT_H));
         w.set_window_level(WindowLevel::AlwaysOnTop);
 
         if let Some((x, y)) = saved_pos {
@@ -83,8 +92,8 @@ impl MiniWidget {
             let area = mon.size();
             let pos = mon.position();
             let mw = (CARD_W as f64 * scale) as i32;
-            let mh = (CARD_H as f64 * scale) as i32;
-            let margin = (24.0 * scale) as i32;
+            let mh = (HOVER_H as f64 * scale) as i32;
+            let margin = (22.0 * scale) as i32;
             let x = pos.x + (area.width as i32 - mw - margin).max(margin);
             let y = pos.y + (area.height as i32 - mh - (56.0 * scale) as i32).max(margin);
             w.set_outer_position(PhysicalPosition::new(x, y));
@@ -100,10 +109,12 @@ impl MiniWidget {
         }
         let last_pos = w.outer_position().ok().map(|p| (p.x, p.y));
         self.active = false;
+        self.hovered = false;
         self.queue_open = false;
+        self.leave_at = None;
         self.trim_at = None;
         self.last_track_uri.clear();
-        self.last_queue_rows = 0;
+        self.last_target_h = 0.0;
         self.scrubbing = false;
 
         crate::chrome::set_mini_mode(false);
@@ -128,20 +139,40 @@ impl MiniWidget {
         last_pos
     }
 
-    fn sync_window_height(&mut self, upcoming_count: usize, w: Option<&Window>) {
-        let rows = if self.queue_open {
-            upcoming_count.min(MAX_QUEUE_ROWS)
-        } else {
-            0
-        };
-        if rows != self.last_queue_rows || (!self.queue_open && self.last_queue_rows != 0) {
-            self.last_queue_rows = rows;
-            if let Some(win) = w {
-                let h = card_height(self.queue_open, upcoming_count);
-                win.set_min_inner_size(Some(LogicalSize::new(CARD_W, h)));
-                let _ = win.request_inner_size(LogicalSize::new(CARD_W, h));
+    pub fn sync_hover(
+        &mut self,
+        pointer_inside: bool,
+        now: f64,
+        upcoming_count: usize,
+        w: Option<&Window>,
+    ) -> bool {
+        let mut changed = false;
+        if pointer_inside || self.scrubbing {
+            self.leave_at = None;
+            if !self.hovered {
+                self.hovered = true;
+                changed = true;
+            }
+        } else if self.hovered {
+            let left_since = *self.leave_at.get_or_insert(now);
+            if now - left_since >= COLLAPSE_GRACE_SECS {
+                self.hovered = false;
+                self.queue_open = false;
+                self.leave_at = None;
+                changed = true;
             }
         }
+
+        let target_h = target_card_height(self.hovered, self.queue_open, upcoming_count);
+        if (target_h - self.last_target_h).abs() > 0.5 {
+            self.last_target_h = target_h;
+            if let Some(win) = w {
+                win.set_min_inner_size(Some(LogicalSize::new(CARD_W, target_h)));
+                let _ = win.request_inner_size(LogicalSize::new(CARD_W, target_h));
+            }
+            changed = true;
+        }
+        changed
     }
 
     pub fn draw(
@@ -168,6 +199,9 @@ impl MiniWidget {
             .filter(|a| !a.sources.is_empty());
         let upcoming = desk.audio.upcoming.clone();
         let upcoming_count = upcoming.len();
+
+        let pointer_inside = ctx.input.pointer.is_some_and(|p| screen.contains(p));
+        let hover_changed = self.sync_hover(pointer_inside, ctx.time, upcoming_count, window);
 
         // Evict offscreen album art on track change & trim Windows working set once
         // the compact GPU swapchain has replaced full-window render targets.
@@ -196,7 +230,7 @@ impl MiniWidget {
             .and_then(|t| t.color.or_else(|| desk.art.color(&t.art)))
             .unwrap_or(0x8056fa);
 
-        // 1. Dark Liquid Glass backdrop (synced with Theme Studio + subtle blurred artwork)
+        // 1. Dark Liquid Glass backdrop (synced with Theme Studio + blurred artwork)
         desk.art
             .wallpaper(ctx, art.as_ref().filter(|_| !desk.extra.plain), glow, cover_color);
 
@@ -214,34 +248,33 @@ impl MiniWidget {
         {
             let mut bg = ctx.background();
             bg.gradient(screen, 0., bg_top, bg_bot, vec2(0.18, 1.0));
-            // Subtle ambient accent halo at top-left behind equalizer & cover
             bg.image(
                 Rect::from_center_size(
-                    vec2(screen.left() + 72.0, screen.top() + 58.0),
-                    vec2(260.0, 200.0),
+                    vec2(screen.left() + 60.0, screen.top() + 50.0),
+                    vec2(220.0, 170.0),
                 ),
                 0.,
                 glow,
                 UV,
                 acc.fade(0.18),
             );
-            // Specular Liquid Glass top highlight rim + 1px frosted border
             bg.gradient(
                 rect(screen.left(), screen.top(), screen.width(), 1.5),
                 0.,
-                Color::white(0.28),
-                acc.fade(0.24),
+                Color::white(0.26),
+                acc.fade(0.22),
                 vec2(1., 0.),
             );
+            // Match Windows 11 DWMWCP_ROUND (~8px) so border hugs window corners seamlessly
             bg.stroke(
                 screen.shrink(0.5),
-                14.,
+                8.,
                 1.0,
                 theme.surface_border.unwrap_or_else(|| Color::white(0.16)),
             );
         }
 
-        // 2. Music Player Card (@emiralbayrak038) adapted to Liquid Glass
+        // 2. Compact Music Player Card (@emiralbayrak038) with hover-reveal Up Next drawer
         let mut action = MiniAction::None;
         let playing = desk.audio.is_playing();
         let shuffle = desk.audio.shuffle;
@@ -266,11 +299,10 @@ impl MiniWidget {
             .as_ref()
             .is_some_and(|t| desk.likes.contains(&t.uri));
 
-        let counter_label = if desk.audio.context_len > 0 {
-            let cur = (desk.audio.context_index + 1).min(desk.audio.context_len);
-            format!("{cur} / {}", desk.audio.context_len)
-        } else if track.is_some() {
-            format!("1 / {}", (upcoming_count + 1).max(1))
+        let total_tracks = desk.audio.context_len.max(upcoming_count + usize::from(track.is_some()));
+        let counter_label = if total_tracks > 0 {
+            let cur = (desk.audio.context_index + 1).min(total_tracks);
+            format!("{cur} / {total_tracks}")
         } else {
             "0 / 0".to_owned()
         };
@@ -286,42 +318,42 @@ impl MiniWidget {
         let mut play_queue_idx: Option<usize> = None;
         let mut commit_seek: Option<u64> = None;
 
-        let pad = 20.0;
+        let pad = 15.0;
         let inner_w = (screen.width() - pad * 2.0).max(120.0);
 
         region(ctx, "mini-card-root", screen, |ui| {
-            // === Row 1: Top Status Bar (4-bar mini EQ + PLAYING/PAUSED + window buttons) ===
-            let status_y = screen.top() + 15.0;
+            // === Row 1: Compact Status Bar ===
+            let status_y = screen.top() + 11.0;
             {
                 let moving = playing && !ui.ctx.theme.reduce_motion && !desk.extra.eco;
                 let time = (ui.ctx.time % 3600.0) as f32;
                 let mut p = ui.painter();
                 for i in 0..4 {
-                    let bx = screen.left() + pad + i as f32 * 5.0;
+                    let bx = screen.left() + pad + i as f32 * 4.5;
                     let bh = if moving {
                         let wave = (time * 6.5 + i as f32 * 1.15).sin() * 0.5 + 0.5;
-                        4.0 + wave * 8.5
+                        3.5 + wave * 7.5
                     } else if playing {
-                        [5.0, 10.0, 7.0, 9.0][i]
+                        [4.5, 9.0, 6.5, 8.0][i]
                     } else {
-                        3.2
+                        2.8
                     };
-                    let bar = rect(bx, status_y + 11.0 - bh * 0.5, 3.0, bh);
+                    let bar = rect(bx, status_y + 9.5 - bh * 0.5, 2.6, bh);
                     p.fill(bar, Corner::Capsule, acc);
                 }
             }
             text(
                 ui,
-                rect(screen.left() + pad + 26.0, status_y + 1.0, 120.0, 20.0),
+                rect(screen.left() + pad + 23.0, status_y, 110.0, 19.0),
                 if playing { tr("PLAYING") } else { tr("PAUSED") },
-                11.0,
+                10.0,
                 Weight::Bold,
                 MUTED,
             );
 
             // Top-right subtle glass actions: minimize to taskbar + expand back to full app
-            let expand_r = rect(screen.right() - pad - 24.0, status_y - 1.0, 24.0, 24.0);
-            let min_r = rect(expand_r.left() - 28.0, status_y - 1.0, 24.0, 24.0);
+            let expand_r = rect(screen.right() - pad - 21.0, status_y - 1.0, 21.0, 21.0);
+            let min_r = rect(expand_r.left() - 24.0, status_y - 1.0, 21.0, 21.0);
             if mini_subtle_btn(
                 ui,
                 "mini-hide-bar",
@@ -341,9 +373,9 @@ impl MiniWidget {
                 action = MiniAction::RestoreFull;
             }
 
-            // === Row 2: Hero Track Block (78x78 Rounded Artwork + Title/Artist + Heart & Counter) ===
-            let hero_y = screen.top() + 50.0;
-            let art_sz = 78.0;
+            // === Row 2: Compact Hero Track Block (60x60 Rounded Artwork + Title/Artist + Heart & Counter) ===
+            let hero_y = screen.top() + 38.0;
+            let art_sz = 62.0;
             let art_rect = rect(screen.left() + pad, hero_y, art_sz, art_sz);
 
             if let Some(ref art_set) = art {
@@ -352,15 +384,15 @@ impl MiniWidget {
                 let mut p = ui.painter();
                 p.gradient(
                     art_rect,
-                    15.,
+                    12.,
                     Color::hex(0x28243d),
                     Color::hex(0x141222),
                     vec2(0.3, 1.),
                 );
-                p.icon(art_rect.center(), 30.0, Icon::Music, acc.fade(0.8));
+                p.icon(art_rect.center(), 24.0, Icon::Music, acc.fade(0.8));
             }
             ui.painter()
-                .stroke(art_rect, 15., 1.0, Color::white(0.18));
+                .stroke(art_rect, 12., 1.0, Color::white(0.18));
 
             let (art_r, _) = hit(ui, "mini-art", art_rect, tr("Double-click to open Rustify"));
             if art_r.clicked() {
@@ -370,28 +402,28 @@ impl MiniWidget {
                 self.last_cover_click = ui.ctx.time;
             }
 
-            let info_x = art_rect.right() + 16.0;
+            let info_x = art_rect.right() + 12.0;
             let info_w = (screen.right() - info_x - pad).max(80.0);
 
             text(
                 ui,
-                rect(info_x, hero_y + 2.0, info_w, 22.0),
+                rect(info_x, hero_y + 1.0, info_w, 19.0),
                 &title_str,
-                16.5,
+                14.5,
                 Weight::Bold,
                 WHITE,
             );
             text(
                 ui,
-                rect(info_x, hero_y + 24.0, info_w, 19.0),
+                rect(info_x, hero_y + 20.0, info_w, 16.0),
                 &artist_str,
-                13.5,
+                12.0,
                 Weight::Medium,
                 MUTED,
             );
 
-            // Heart circle pill + track index badge ("2 / 4") directly below Artist
-            let heart_r = rect(info_x, hero_y + 49.0, 30.0, 30.0);
+            // Heart circle pill + accurate track counter badge
+            let heart_r = rect(info_x, hero_y + 39.0, 24.0, 24.0);
             {
                 let (hr, hh) = hit(
                     ui,
@@ -404,7 +436,7 @@ impl MiniWidget {
                     },
                 );
                 let hd = press(ui, &hr);
-                let draw_r = heart_r.shrink(hd * 1.5);
+                let draw_r = heart_r.shrink(hd * 1.2);
                 let mut p = ui.painter();
                 let bg_c = if is_liked {
                     PINK.fade(0.18 + 0.10 * hh)
@@ -424,7 +456,7 @@ impl MiniWidget {
                 );
                 p.icon(
                     draw_r.center(),
-                    14.5,
+                    12.5,
                     Icon::Heart,
                     if is_liked {
                         PINK
@@ -437,8 +469,8 @@ impl MiniWidget {
                 }
             }
 
-            let badge_w = (ui.ctx.measure(&counter_label, 11.5, Weight::Semibold).x + 20.0).max(46.0);
-            let badge_r = rect(heart_r.right() + 9.0, hero_y + 52.0, badge_w, 24.0);
+            let badge_w = (ui.ctx.measure(&counter_label, 10.5, Weight::Semibold).x + 16.0).max(40.0);
+            let badge_r = rect(heart_r.right() + 7.0, hero_y + 41.0, badge_w, 20.0);
             {
                 let mut p = ui.painter();
                 p.fill(badge_r, Corner::Capsule, Color::white(0.09));
@@ -448,15 +480,15 @@ impl MiniWidget {
                 ui,
                 badge_r,
                 &counter_label,
-                11.5,
+                10.5,
                 Weight::Semibold,
                 MUTED,
             );
 
-            // === Row 3: Scrubbable Progress Bar with Circular Thumb + Timestamps ===
-            let bar_y = screen.top() + 144.0;
-            let bar_hit = rect(screen.left() + pad, bar_y, inner_w, 18.0);
-            let bar_track = Rect::from_center_size(bar_hit.center(), vec2(inner_w, 4.5));
+            // === Row 3: Scrubbable Progress Bar + Timestamps ===
+            let bar_y = screen.top() + 112.0;
+            let bar_hit = rect(screen.left() + pad, bar_y, inner_w, 16.0);
+            let bar_track = Rect::from_center_size(bar_hit.center(), vec2(inner_w, 4.0));
             let bar_id = ui.make_id("mini-seek-bar");
             let bar_resp = ui.interact(bar_id, bar_hit, Sense::Drag);
             if bar_resp.hovered || bar_resp.held {
@@ -481,9 +513,9 @@ impl MiniWidget {
             {
                 let mut p = ui.painter();
                 let h_track = if bar_resp.hovered || self.scrubbing {
-                    5.5
+                    5.0
                 } else {
-                    4.0
+                    3.6
                 };
                 let tr_r = Rect::from_center_size(bar_hit.center(), vec2(inner_w, h_track));
                 p.fill(tr_r, Corner::Capsule, Color::white(0.16));
@@ -498,60 +530,59 @@ impl MiniWidget {
                         vec2(1., 0.),
                     );
                 }
-                // Crisp circular thumb knob matching @emiralbayrak038's progress dot
-                let knob_x = tr_r.left() + (inner_w * shown_frac).clamp(5.0, (inner_w - 5.0).max(5.0));
+                let knob_x = tr_r.left() + (inner_w * shown_frac).clamp(4.5, (inner_w - 4.5).max(4.5));
                 let knob_sz = if self.scrubbing {
-                    13.5
+                    11.5
                 } else if bar_resp.hovered {
-                    12.0
-                } else {
                     10.5
+                } else {
+                    9.0
                 };
                 let knob = Rect::from_center_size(vec2(knob_x, tr_r.center().y), Vec2::splat(knob_sz));
-                p.shadow(knob, Corner::Capsule, 6., Color::black(0.42));
+                p.shadow(knob, Corner::Capsule, 5., Color::black(0.42));
                 p.fill(knob, Corner::Capsule, Color::WHITE);
-                p.stroke(knob, Corner::Capsule, 1.2, acc.fade(0.75));
+                p.stroke(knob, Corner::Capsule, 1.0, acc.fade(0.75));
             }
 
             let elapsed_txt = format_elapsed(pos_ms);
             let remain_txt = format_remaining(pos_ms, duration_ms);
             text(
                 ui,
-                rect(screen.left() + pad, bar_y + 19.0, 56.0, 15.0),
+                rect(screen.left() + pad, bar_y + 16.0, 48.0, 13.0),
                 &elapsed_txt,
-                11.5,
+                10.5,
                 Weight::Medium,
                 MUTED,
             );
-            let rem_w = ui.ctx.measure(&remain_txt, 11.5, Weight::Medium).x + 2.0;
+            let rem_w = ui.ctx.measure(&remain_txt, 10.5, Weight::Medium).x + 2.0;
             text(
                 ui,
-                rect(screen.right() - pad - rem_w, bar_y + 19.0, rem_w, 15.0),
+                rect(screen.right() - pad - rem_w, bar_y + 16.0, rem_w, 13.0),
                 &remain_txt,
-                11.5,
+                10.5,
                 Weight::Medium,
                 MUTED,
             );
 
-            // === Row 4: Centered 5-Button Transport Dock (Shuffle · Prev · Play Orb · Next · Repeat) ===
-            let ctrl_cy = screen.top() + 206.0;
+            // === Row 4: Centered 5-Button Transport Dock ===
+            let ctrl_cy = screen.top() + 166.0;
             let cx = screen.center().x;
-            let play_orb = Rect::from_center_size(vec2(cx, ctrl_cy), Vec2::splat(48.0));
-            let prev_r = Rect::from_center_size(vec2(cx - 64.0, ctrl_cy), Vec2::splat(34.0));
-            let next_r = Rect::from_center_size(vec2(cx + 64.0, ctrl_cy), Vec2::splat(34.0));
-            let shuf_r = Rect::from_center_size(vec2(cx - 122.0, ctrl_cy), Vec2::splat(34.0));
-            let rep_r = Rect::from_center_size(vec2(cx + 122.0, ctrl_cy), Vec2::splat(34.0));
+            let play_orb = Rect::from_center_size(vec2(cx, ctrl_cy), Vec2::splat(40.0));
+            let prev_r = Rect::from_center_size(vec2(cx - 54.0, ctrl_cy), Vec2::splat(30.0));
+            let next_r = Rect::from_center_size(vec2(cx + 54.0, ctrl_cy), Vec2::splat(30.0));
+            let shuf_r = Rect::from_center_size(vec2(cx - 104.0, ctrl_cy), Vec2::splat(30.0));
+            let rep_r = Rect::from_center_size(vec2(cx + 104.0, ctrl_cy), Vec2::splat(30.0));
 
             if icon(ui, "mini-shuffle", shuf_r, Icon::Shuffle, tr("Shuffle"), shuffle) {
                 do_shuffle = true;
             }
-            if mini_icon_btn(ui, "mini-prev", prev_r, Icon::Backward, tr("Previous"), 18.5) {
+            if mini_icon_btn(ui, "mini-prev", prev_r, Icon::Backward, tr("Previous"), 16.5) {
                 do_prev = true;
             }
             if play(ui, "mini-play-orb", play_orb, playing, desk.audio.audio_loading) {
                 do_toggle = true;
             }
-            if mini_icon_btn(ui, "mini-next", next_r, Icon::Forward, tr("Next"), 18.5) {
+            if mini_icon_btn(ui, "mini-next", next_r, Icon::Forward, tr("Next"), 16.5) {
                 do_next = true;
             }
             let rep_icon = if repeat == RepeatMode::Track {
@@ -570,136 +601,138 @@ impl MiniWidget {
                 do_repeat = true;
             }
 
-            // === Row 5: Expandable "Up next · N songs" Glass Pill Drawer ===
-            let q_pill = rect(screen.left() + pad, screen.top() + 244.0, inner_w, 38.0);
-            let (qr, qh) = hit(ui, "mini-upnext-toggle", q_pill, tr("Up next"));
-            let qd = press(ui, &qr);
-            let q_draw = q_pill.shrink(qd * 1.0);
-            {
-                let mut p = ui.painter();
-                p.gradient(
-                    q_draw,
-                    13.0,
-                    Color::white(0.08 + 0.05 * qh),
-                    Color::white(0.04 + 0.04 * qh),
-                    vec2(0.2, 1.0),
-                );
-                p.stroke(
-                    q_draw,
-                    13.0,
-                    1.0,
-                    if self.queue_open {
-                        acc.fade(0.45)
-                    } else {
-                        Color::white(0.13 + 0.08 * qh)
-                    },
-                );
-                p.icon(
-                    vec2(q_draw.left() + 18.0, q_draw.center().y),
-                    15.5,
-                    Icon::MusicQueue,
-                    if self.queue_open { acc } else { muted_color() },
-                );
-                p.icon(
-                    vec2(q_draw.right() - 18.0, q_draw.center().y),
-                    14.0,
-                    if self.queue_open {
-                        Icon::ChevronUp
-                    } else {
-                        Icon::ChevronDown
-                    },
-                    muted_color().lerp(text_color(), qh),
-                );
-            }
-            let up_lbl = tr("Up next");
-            let up_w = ui.ctx.measure(up_lbl, 13.0, Weight::Semibold).x + 2.0;
-            text(
-                ui,
-                rect(q_draw.left() + 33.0, q_draw.top(), up_w, q_draw.height()),
-                up_lbl,
-                13.0,
-                Weight::Semibold,
-                WHITE,
-            );
-            let count_txt = if upcoming_count == 1 {
-                "·  1 song".to_owned()
-            } else {
-                format!("·  {upcoming_count} songs")
-            };
-            text(
-                ui,
-                rect(
-                    q_draw.left() + 38.0 + up_w,
-                    q_draw.top(),
-                    (q_draw.width() - up_w - 72.0).max(40.0),
-                    q_draw.height(),
-                ),
-                &count_txt,
-                12.5,
-                Weight::Regular,
-                MUTED,
-            );
-            if qr.clicked() {
-                toggle_queue = true;
-            }
-
-            // === Expanded Queue Rows inside the Glass Card ===
-            if self.queue_open && screen.height() >= CARD_H + 24.0 {
-                let list_top = q_pill.bottom() + 8.0;
-                if upcoming.is_empty() {
-                    center(
-                        ui,
-                        rect(screen.left() + pad, list_top, inner_w, 30.0),
-                        tr("Queue is empty"),
-                        12.5,
-                        Weight::Medium,
-                        MUTED,
+            // === Row 5: Hover-Reveal "Up next · N songs" Glass Pill ===
+            if screen.height() >= HOVER_H - 12.0 {
+                let q_pill = rect(screen.left() + pad, screen.top() + 200.0, inner_w, 34.0);
+                let (qr, qh) = hit(ui, "mini-upnext-toggle", q_pill, tr("Up next"));
+                let qd = press(ui, &qr);
+                let q_draw = q_pill.shrink(qd * 1.0);
+                {
+                    let mut p = ui.painter();
+                    p.gradient(
+                        q_draw,
+                        11.0,
+                        Color::white(0.08 + 0.05 * qh),
+                        Color::white(0.04 + 0.04 * qh),
+                        vec2(0.2, 1.0),
                     );
+                    p.stroke(
+                        q_draw,
+                        11.0,
+                        1.0,
+                        if self.queue_open {
+                            acc.fade(0.45)
+                        } else {
+                            Color::white(0.13 + 0.08 * qh)
+                        },
+                    );
+                    p.icon(
+                        vec2(q_draw.left() + 16.0, q_draw.center().y),
+                        14.0,
+                        Icon::MusicQueue,
+                        if self.queue_open { acc } else { muted_color() },
+                    );
+                    p.icon(
+                        vec2(q_draw.right() - 16.0, q_draw.center().y),
+                        13.0,
+                        if self.queue_open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        muted_color().lerp(text_color(), qh),
+                    );
+                }
+                let up_lbl = tr("Up next");
+                let up_w = ui.ctx.measure(up_lbl, 12.0, Weight::Semibold).x + 2.0;
+                text(
+                    ui,
+                    rect(q_draw.left() + 29.0, q_draw.top(), up_w, q_draw.height()),
+                    up_lbl,
+                    12.0,
+                    Weight::Semibold,
+                    WHITE,
+                );
+                let count_txt = if upcoming_count == 1 {
+                    "·  1 song".to_owned()
                 } else {
-                    for (idx, item) in upcoming.iter().take(MAX_QUEUE_ROWS).enumerate() {
-                        let row_r = rect(
-                            screen.left() + pad,
-                            list_top + idx as f32 * QUEUE_ROW_H,
-                            inner_w,
-                            QUEUE_ROW_H - 4.0,
-                        );
-                        let (rr, rh) = hit(ui, ("mini-q-row", idx), row_r, &item.track.title);
-                        if rh > 0.01 {
-                            ui.painter().fill(row_r, 11.0, Color::white(0.09 * rh));
-                        }
-                        let thumb = rect(row_r.left() + 6.0, row_r.center().y - 15.0, 30.0, 30.0);
-                        desk.cover(ui, thumb, &item.track.art, false, Icon::Music);
+                    format!("·  {upcoming_count} songs")
+                };
+                text(
+                    ui,
+                    rect(
+                        q_draw.left() + 34.0 + up_w,
+                        q_draw.top(),
+                        (q_draw.width() - up_w - 64.0).max(40.0),
+                        q_draw.height(),
+                    ),
+                    &count_txt,
+                    11.5,
+                    Weight::Regular,
+                    MUTED,
+                );
+                if qr.clicked() {
+                    toggle_queue = true;
+                }
 
-                        let dur_txt = format_elapsed(item.track.duration_ms);
-                        let dur_w = ui.ctx.measure(&dur_txt, 11.0, Weight::Regular).x + 6.0;
-                        let tx = thumb.right() + 10.0;
-                        let tw = (row_r.right() - tx - dur_w - 8.0).max(40.0);
-                        text(
+                // Expanded Queue Rows inside the Hover Drawer
+                if self.queue_open && screen.height() >= HOVER_H + 24.0 {
+                    let list_top = q_pill.bottom() + 6.0;
+                    if upcoming.is_empty() {
+                        center(
                             ui,
-                            rect(tx, row_r.top() + 3.0, tw, 18.0),
-                            item_title(&item.track.uri, &item.track.title),
-                            12.5,
-                            Weight::Semibold,
-                            WHITE,
-                        );
-                        text(
-                            ui,
-                            rect(tx, row_r.top() + 20.0, tw, 15.0),
-                            &item.track.artist_names,
-                            11.0,
-                            Weight::Regular,
+                            rect(screen.left() + pad, list_top, inner_w, 26.0),
+                            tr("Queue is empty"),
+                            11.5,
+                            Weight::Medium,
                             MUTED,
                         );
-                        text(
-                            ui,
-                            rect(row_r.right() - dur_w - 4.0, row_r.top(), dur_w, row_r.height()),
-                            &dur_txt,
-                            11.0,
-                            Weight::Regular,
-                            MUTED,
-                        );
-                        if rr.clicked() {
-                            play_queue_idx = Some(idx);
+                    } else {
+                        for (idx, item) in upcoming.iter().take(MAX_QUEUE_ROWS).enumerate() {
+                            let row_r = rect(
+                                screen.left() + pad,
+                                list_top + idx as f32 * QUEUE_ROW_H,
+                                inner_w,
+                                QUEUE_ROW_H - 4.0,
+                            );
+                            let (rr, rh) = hit(ui, ("mini-q-row", idx), row_r, &item.track.title);
+                            if rh > 0.01 {
+                                ui.painter().fill(row_r, 9.0, Color::white(0.09 * rh));
+                            }
+                            let thumb = rect(row_r.left() + 5.0, row_r.center().y - 13.0, 26.0, 26.0);
+                            desk.cover(ui, thumb, &item.track.art, false, Icon::Music);
+
+                            let dur_txt = format_elapsed(item.track.duration_ms);
+                            let dur_w = ui.ctx.measure(&dur_txt, 10.5, Weight::Regular).x + 6.0;
+                            let tx = thumb.right() + 9.0;
+                            let tw = (row_r.right() - tx - dur_w - 6.0).max(40.0);
+                            text(
+                                ui,
+                                rect(tx, row_r.top() + 2.0, tw, 16.0),
+                                item_title(&item.track.uri, &item.track.title),
+                                12.0,
+                                Weight::Semibold,
+                                WHITE,
+                            );
+                            text(
+                                ui,
+                                rect(tx, row_r.top() + 18.0, tw, 14.0),
+                                &item.track.artist_names,
+                                10.5,
+                                Weight::Regular,
+                                MUTED,
+                            );
+                            text(
+                                ui,
+                                rect(row_r.right() - dur_w - 3.0, row_r.top(), dur_w, row_r.height()),
+                                &dur_txt,
+                                10.5,
+                                Weight::Regular,
+                                MUTED,
+                            );
+                            if rr.clicked() {
+                                play_queue_idx = Some(idx);
+                            }
                         }
                     }
                 }
@@ -747,13 +780,9 @@ impl MiniWidget {
         }
         if toggle_queue {
             self.queue_open = !self.queue_open;
+            let h = target_card_height(self.hovered, self.queue_open, upcoming_count);
+            self.last_target_h = h;
             if let Some(win) = window {
-                let h = card_height(self.queue_open, upcoming_count);
-                self.last_queue_rows = if self.queue_open {
-                    upcoming_count.min(MAX_QUEUE_ROWS)
-                } else {
-                    0
-                };
                 win.set_min_inner_size(Some(LogicalSize::new(CARD_W, h)));
                 let _ = win.request_inner_size(LogicalSize::new(CARD_W, h));
             }
@@ -762,8 +791,6 @@ impl MiniWidget {
                 self.trim_at = Some(ctx.time + 0.35);
             }
             ctx.request_repaint();
-        } else if self.queue_open {
-            self.sync_window_height(upcoming_count, window);
         }
         if want_drag {
             if let Some(win) = window {
@@ -771,12 +798,11 @@ impl MiniWidget {
             }
         }
 
-        // Low-power adaptive repaint cadence:
-        // - Scrubbing -> 60fps
-        // - Playing -> 66ms (~15fps) for smooth 4-bar mini EQ, or 250ms in Eco/Reduce-Motion
-        // - Paused -> 500ms (2fps) near-zero CPU/GPU
-        if self.scrubbing {
+        // Low-power adaptive repaint cadence
+        if self.scrubbing || hover_changed {
             ctx.request_repaint();
+        } else if self.leave_at.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(40));
         } else if playing {
             let delay = if desk.extra.eco || ctx.theme.reduce_motion {
                 250
@@ -802,7 +828,7 @@ fn mini_icon_btn(
 ) -> bool {
     let (r, h) = hit(ui, key, a, label);
     let d = press(ui, &r);
-    let draw_r = a.shrink(d * 1.8);
+    let draw_r = a.shrink(d * 1.6);
     let mut p = ui.painter();
     if h > 0.01 {
         p.fill(draw_r, Corner::Capsule, Color::white(0.13 * h));
@@ -819,12 +845,12 @@ fn mini_icon_btn(
 fn mini_subtle_btn(ui: &mut Ui, key: &'static str, a: Rect, kind: Icon, label: &str) -> bool {
     let (r, h) = hit(ui, key, a, label);
     let d = press(ui, &r);
-    let draw_r = a.shrink(d * 1.2);
+    let draw_r = a.shrink(d * 1.1);
     let mut p = ui.painter();
     p.fill(draw_r, Corner::Capsule, Color::white(0.06 + 0.14 * h));
     p.icon(
         draw_r.center(),
-        12.0,
+        10.5,
         kind,
         muted_color().lerp(text_color(), h),
     );
@@ -857,10 +883,26 @@ mod tests {
     }
 
     #[test]
-    fn computes_card_height_for_closed_and_expanded_queue() {
-        assert_eq!(card_height(false, 5), CARD_H);
-        assert_eq!(card_height(true, 0), CARD_H + 42.0);
-        assert_eq!(card_height(true, 3), CARD_H + 3.0 * QUEUE_ROW_H + 14.0);
-        assert_eq!(card_height(true, 10), CARD_H + 4.0 * QUEUE_ROW_H + 14.0);
+    fn hover_reveals_up_next_and_collapses_after_grace() {
+        let mut w = MiniWidget::default();
+        assert_eq!(target_card_height(false, false, 10), COMPACT_H);
+        assert!(w.sync_hover(true, 1.0, 10, None));
+        assert!(w.hovered);
+        assert_eq!(w.last_target_h, HOVER_H);
+
+        // Open queue while hovered
+        w.queue_open = true;
+        assert!(w.sync_hover(true, 1.05, 10, None));
+        assert_eq!(w.last_target_h, HOVER_H + 3.0 * QUEUE_ROW_H + 10.0);
+
+        // Brief mouse leave stays expanded during grace period
+        assert!(!w.sync_hover(false, 1.15, 10, None));
+        assert!(w.hovered);
+
+        // After grace delay collapses cleanly back to compact height
+        assert!(w.sync_hover(false, 1.50, 10, None));
+        assert!(!w.hovered);
+        assert!(!w.queue_open);
+        assert_eq!(w.last_target_h, COMPACT_H);
     }
 }
