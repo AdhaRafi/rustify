@@ -589,7 +589,7 @@ impl Desk {
                         .width(r.width())
                         .scale(0.76)
                         .step(0.5)
-                        .tint(ACCENT),
+                        .tint(accent_color()),
                 )
             });
             held |= response.held;
@@ -888,7 +888,7 @@ impl Desk {
                     b,
                     Corner::Capsule,
                     tint(i as f32 / bars as f32).fade(0.23 * dim),
-                    ACCENT.fade(0.025),
+                    accent_color().fade(0.025),
                     vec2(0., 1.),
                 );
             }
@@ -1164,6 +1164,19 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
     }
 }
 fn tint(t: f32) -> Color {
+    if let Some(custom) = css::active().accent {
+        let (h, s, v) = custom.to_hsv();
+        let sat = s.max(0.35);
+        let val = v.max(0.78);
+        let cool = Color::from_hsv((h - 0.08).rem_euclid(1.0), sat, val);
+        let mid = Color::from_hsv(h, sat, val);
+        let warm = Color::from_hsv((h + 0.09).rem_euclid(1.0), sat, val);
+        return if t < 0.5 {
+            cool.lerp(mid, t * 2.)
+        } else {
+            mid.lerp(warm, 2. * t - 1.)
+        };
+    }
     let lilac = Color::hex(0xb69bff);
     if t < 0.5 {
         Color::hex(0x75dafa).lerp(lilac, t * 2.)

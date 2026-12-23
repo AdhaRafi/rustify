@@ -55,6 +55,45 @@ impl CustomTheme {
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
     }
+
+    /// Layers non-`None` overrides from `overlay` on top of `self`.
+    pub fn merge(self, overlay: Self) -> Self {
+        Self {
+            bg_top: overlay.bg_top.or(self.bg_top),
+            bg_bottom: overlay.bg_bottom.or(self.bg_bottom),
+            bg_glow: overlay.bg_glow.or(self.bg_glow),
+            wallpaper_opacity: overlay.wallpaper_opacity.or(self.wallpaper_opacity),
+            bg_overlay_opacity: overlay.bg_overlay_opacity.or(self.bg_overlay_opacity),
+            accent: overlay.accent.or(self.accent),
+            text: overlay.text.or(self.text),
+            muted: overlay.muted.or(self.muted),
+            faint: overlay.faint.or(self.faint),
+            ink: overlay.ink.or(self.ink),
+            button_bg: overlay.button_bg.or(self.button_bg),
+            button_bg_bottom: overlay.button_bg_bottom.or(self.button_bg_bottom),
+            button_hover_bg: overlay.button_hover_bg.or(self.button_hover_bg),
+            button_color: overlay.button_color.or(self.button_color),
+            button_border: overlay.button_border.or(self.button_border),
+            button_opacity: overlay.button_opacity.or(self.button_opacity),
+            button_active_bg: overlay.button_active_bg.or(self.button_active_bg),
+            button_active_bg_bottom: overlay
+                .button_active_bg_bottom
+                .or(self.button_active_bg_bottom),
+            button_active_color: overlay.button_active_color.or(self.button_active_color),
+            play_bg: overlay.play_bg.or(self.play_bg),
+            play_bg_bottom: overlay.play_bg_bottom.or(self.play_bg_bottom),
+            play_color: overlay.play_color.or(self.play_color),
+            icon_color: overlay.icon_color.or(self.icon_color),
+            icon_hover_bg: overlay.icon_hover_bg.or(self.icon_hover_bg),
+            surface_bg: overlay.surface_bg.or(self.surface_bg),
+            surface_bg_bottom: overlay.surface_bg_bottom.or(self.surface_bg_bottom),
+            surface_border: overlay.surface_border.or(self.surface_border),
+            surface_opacity: overlay.surface_opacity.or(self.surface_opacity),
+            glass_tint: overlay.glass_tint.or(self.glass_tint),
+            glass_opacity: overlay.glass_opacity.or(self.glass_opacity),
+            blur: overlay.blur.or(self.blur),
+        }
+    }
 }
 
 thread_local! {
@@ -346,6 +385,10 @@ impl CssWatcher {
         }
         self.sync_active();
         changed
+    }
+
+    pub fn current_theme(&self) -> Option<CustomTheme> {
+        self.enabled.then_some(self.theme)
     }
 
     pub fn sync_active(&self) {

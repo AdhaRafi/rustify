@@ -362,10 +362,11 @@ impl Desk {
             let active = ui
                 .ctx
                 .animate_bool(id.with("row-active"), on, Tuning::new(0.34, 1.0));
+            let acc = accent_color();
             ui.painter().fill(
                 b,
                 13.,
-                Color::white(0.075 * hover).lerp(ACCENT.fade(0.115), active),
+                Color::white(0.075 * hover).lerp(acc.fade(0.115), active),
             );
             let index = sub(b, 0., 0., 39., 58.);
             let vis = hover.max(active).clamp(0., 1.);
@@ -378,7 +379,7 @@ impl Desk {
                     } else {
                         Icon::Play
                     },
-                    ACCENT.fade(vis),
+                    acc.fade(vis),
                 );
             }
             if vis < 0.99 {
@@ -398,7 +399,7 @@ impl Desk {
                 item_title(&t.uri, &t.title),
                 15.5,
                 Weight::Semibold,
-                WHITE.lerp(ACCENT, active),
+                WHITE.lerp(acc, active),
             );
             let artist_x = if t.explicit {
                 102. + explicit_badge(ui, sub(b, 102., 29., 17., 22.))
@@ -815,6 +816,23 @@ impl Desk {
             );
         }
         heading(ui, tr("Appearance"));
+        let theme_act = theme_studio::draw_theme_studio(ui, &mut self.extra.theme);
+        if theme_act.changed {
+            self.save();
+            ui.ctx.request_repaint();
+        }
+        if theme_act.export_css {
+            let css_path = css::default_css_path();
+            if let Some(parent) = css_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&css_path, self.extra.theme.to_css_string()).is_ok() {
+                self.extra.custom_css = true;
+                self.save();
+                ui.ctx
+                    .toast(Some(Icon::Check), tr("Saved theme to custom.css"));
+            }
+        }
         if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
             self.extra.plain ^= true
         }

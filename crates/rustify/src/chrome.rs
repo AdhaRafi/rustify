@@ -106,9 +106,10 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     let layer = ctx.layer(id, Order::Bar);
     let top = sub(a, 6., 6., a.width() - 12., 29.);
     let mut ui = Ui::new(ctx, layer, id, top);
+    logo(&mut ui, rect(16., 9., 22., 22.));
     text(
         &mut ui,
-        rect(24., 7., 100., 26.),
+        rect(42., 7., 100., 26.),
         "Rustify",
         13.,
         Weight::Bold,
@@ -146,33 +147,21 @@ pub fn controls(ctx: &mut Context, w: &Window) {
 #[cfg(not(windows))]
 pub fn controls(_ctx: &mut Context, _w: &Window) {}
 
-/// Rounded five-bar mark matching the native title strip.
+/// Custom tree app icon embedded for window, taskbar, setup, and system tray.
 pub fn app_icon() -> rust_glass::WindowIcon {
-    let mut rgba = Vec::with_capacity(64 * 64 * 4);
-    for y in 0..64 {
-        for x in 0..64 {
-            let dx = (x as f32 - 31.5).abs();
-            let dy = (y as f32 - 31.5).abs();
-            let dist = ((dx - 14.).max(0.)).hypot((dy - 14.).max(0.));
-            let alpha = ((17.5 - dist).clamp(0., 1.) * 255.) as u8;
-            let bar = [6., 12., 18., 10., 5.]
-                .into_iter()
-                .enumerate()
-                .any(|(i, h)| {
-                    let col = 11.5 + i as f32 * 10.;
-                    (x as f32 - col).hypot((dy - h).max(0.)) < 3.2
-                });
-            let pixel = if bar {
-                [248, 240, 255, 255]
-            } else {
-                [75 + y / 2, 36 + y / 2, 156 + y, alpha]
-            };
-            rgba.extend_from_slice(&pixel);
-        }
+    const ICON_PNG: &[u8] = include_bytes!("../../../assets/rustify_icon_64.png");
+    if let Ok(img) = image::load_from_memory(ICON_PNG) {
+        let rgba = img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        return rust_glass::WindowIcon {
+            width,
+            height,
+            rgba: rgba.into_raw(),
+        };
     }
     rust_glass::WindowIcon {
-        width: 64,
-        height: 64,
-        rgba,
+        width: 1,
+        height: 1,
+        rgba: vec![24, 24, 36, 255],
     }
 }

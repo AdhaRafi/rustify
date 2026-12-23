@@ -697,7 +697,7 @@ impl Desk {
                 let (r, hover) = hit(ui, ("player-more-item", i), b, label);
                 ui.painter()
                     .fill(b, 13., Color::white(if on { 0.13 } else { 0.08 * hover }));
-                let color = if on { ACCENT } else { text_color() };
+                let color = if on { accent_color() } else { text_color() };
                 ui.painter().icon(
                     rect(b.left() + 14., b.center().y - 10., 20., 20.).center(),
                     20.,

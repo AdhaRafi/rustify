@@ -325,6 +325,8 @@ pub struct Extras {
     pub no_keys: bool,
     pub no_connect: bool,
     pub custom_css: bool,
+    #[serde(default)]
+    pub theme: theme_studio::ThemePrefs,
     pub skip_dj_speech: bool,
     #[serde(default)]
     pub dj_access: Option<bool>,

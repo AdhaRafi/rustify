@@ -11,6 +11,7 @@ mod instance;
 mod media;
 mod model;
 mod stage;
+mod theme_studio;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
@@ -407,6 +408,16 @@ impl App for Rustify {
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
+        let base_theme = self
+            .desk
+            .as_ref()
+            .map(|d| d.extra.theme.to_custom_theme())
+            .unwrap_or_default();
+        let effective_theme = match self.css.current_theme() {
+            Some(overlay) => base_theme.merge(overlay),
+            None => base_theme,
+        };
+        css::set_active(effective_theme);
         css::apply_to_context(ctx, ACCENT);
         if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);

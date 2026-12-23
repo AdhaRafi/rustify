@@ -943,7 +943,7 @@ impl Desk {
             vec2(a.left() + 25., a.center().y),
             23.,
             Icon::Devices,
-            ACCENT,
+            accent_color(),
         );
         text(
             ui,
@@ -1002,7 +1002,7 @@ impl Desk {
                             vec2(b.right() - 21., b.center().y),
                             20.,
                             Icon::Check,
-                            ACCENT,
+                            accent_color(),
                         )
                     }
                     if r.hovered {
@@ -1030,7 +1030,7 @@ impl Desk {
                 vec2(a.center().x, a.top() + 38.),
                 34.,
                 Icon::Devices,
-                ACCENT,
+                accent_color(),
             );
             center(
                 ui,
@@ -1162,9 +1162,10 @@ impl Desk {
                     }
                     if let Some(dev) = &active {
                         let card = row(ui, 78.);
+                        let acc = accent_color();
                         surface(ui, card, 20., 0.18);
-                        ui.painter().fill(card, 20., ACCENT.fade(0.10));
-                        ui.painter().stroke(card, 20., 1., ACCENT.fade(0.36));
+                        ui.painter().fill(card, 20., acc.fade(0.10));
+                        ui.painter().stroke(card, 20., 1., acc.fade(0.36));
                         if let Some(prev) = &prev_active {
                             if swap < 1. {
                                 draw_connect_active(ui, card, prev, 1. - swap, -4. * swap);
@@ -1209,17 +1210,18 @@ impl Desk {
                                 .clamp(0., 1.);
                             let (r, h) = hit(ui, ("connect-device", &dev.id), b, &dev.name);
                             let hv = if available { h } else { h * 0.35 };
+                            let acc = accent_color();
                             ui.painter().fill(
                                 b,
                                 15.,
-                                Color::white(0.075 * hv).lerp(ACCENT.fade(0.19), sel),
+                                Color::white(0.075 * hv).lerp(acc.fade(0.19), sel),
                             );
                             if hv > 0.1 || sel > 0.01 {
                                 ui.painter().stroke(
                                     b,
                                     15.,
                                     1.,
-                                    Color::white(0.08 * hv).lerp(ACCENT.fade(0.42), sel),
+                                    Color::white(0.08 * hv).lerp(acc.fade(0.42), sel),
                                 );
                             }
                             let base_icon = if dev.is_offline {
@@ -1231,7 +1233,7 @@ impl Desk {
                                 vec2(b.left() + 33., b.center().y),
                                 28.,
                                 device_icon(dev.kind),
-                                base_icon.lerp(ACCENT, sel),
+                                base_icon.lerp(acc, sel),
                             );
                             text(
                                 ui,
@@ -1239,7 +1241,7 @@ impl Desk {
                                 &dev.name,
                                 15.5,
                                 Weight::Semibold,
-                                (if dev.is_offline { MUTED } else { WHITE }).lerp(ACCENT, sel),
+                                (if dev.is_offline { MUTED } else { WHITE }).lerp(acc, sel),
                             );
                             text(
                                 ui,
@@ -1247,7 +1249,7 @@ impl Desk {
                                 &dev.subtitle(),
                                 12.5,
                                 Weight::Regular,
-                                MUTED.lerp(ACCENT, sel * 0.75),
+                                MUTED.lerp(acc, sel * 0.75),
                             );
                             if spin > 0.01 {
                                 spinner(ui, vec2(b.right() - 28., b.center().y), 0.9 * spin);

@@ -53,22 +53,24 @@ pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
         );
     }
 }
-pub fn logo(ui: &mut Ui, a: Rect) {
-    let mut p = ui.painter();
-    let z = a.width();
-    for (i, h) in [0.35, 0.73, 1., 0.62, 0.34].iter().enumerate() {
-        let b = Rect::from_center_size(
-            a.center() + vec2((i as f32 - 2.) * z * 0.185, 0.),
-            vec2(z * 0.13, z * h),
-        );
-        p.gradient(
-            b,
-            Corner::Capsule,
-            Color::hex(0xffdbff),
-            Color::hex(0x9670ff),
-            vec2(0.2, 1.),
-        )
+fn logo_mark_image(ctx: &mut Context) -> Option<ImageId> {
+    let id = Id::new("rustify-custom-logo-mark");
+    if let Some(existing) = ctx.try_get::<ImageId>(id) {
+        return Some(existing);
     }
+    const MARK_PNG: &[u8] = include_bytes!("../../../assets/rustify_mark.png");
+    let img = image::load_from_memory(MARK_PNG).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let img_id = ctx.add_image(w, h, img.into_raw());
+    ctx.set(id, img_id);
+    Some(img_id)
+}
+pub fn logo(ui: &mut Ui, a: Rect) {
+    let Some(img_id) = logo_mark_image(ui.ctx) else {
+        return;
+    };
+    let mut p = ui.painter();
+    p.image(a, 0., img_id, UV, text_color());
 }
 pub fn welcome_panel(id: impl Hash, screen: Rect, t: f32, offset: f32) -> Panel {
     let area = Rect::from_center_size(
@@ -92,36 +94,39 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
                 33
             }));
     }
+    let mark_img = logo_mark_image(ui.ctx);
+    let acc = accent_color();
     let mut p = ui.painter();
     for i in -19i32..=19 {
         let n = i.abs() as f32;
-        let (x, width, height, alpha) = if n <= 2. {
-            (i as f32 * 11., 7.8, [58., 39., 20.][n as usize], 1.)
+        if n <= 2. {
+            continue;
+        }
+        let level = if moving {
+            let phase = time * 6. + i as f32 * 0.18;
+            let wave = (phase - n * 0.72).sin();
+            let beat = (phase * 1.91 + n * 1.53).sin();
+            (0.53 + 0.29 * wave + 0.18 * beat).powi(2)
         } else {
-            // Stagger the peaks on each side without moving the five-bar mark.
-            let level = if moving {
-                let phase = time * 6. + i as f32 * 0.18;
-                let wave = (phase - n * 0.72).sin();
-                let beat = (phase * 1.91 + n * 1.53).sin();
-                (0.53 + 0.29 * wave + 0.18 * beat).powi(2)
-            } else {
-                (n * 0.74).sin().powi(2) * 0.68
-            };
-            (
-                i.signum() as f32 * (24. + 10. * n),
-                4.,
-                (5. + level * if busy { 35. } else { 29. }) * (0.25 + 0.75 * t),
-                (20. - n) * (0.026 + 0.015 * level),
-            )
+            (n * 0.74).sin().powi(2) * 0.68
         };
+        let x = i.signum() as f32 * (28. + 10. * n);
+        let width = 4.;
+        let height = (5. + level * if busy { 35. } else { 29. }) * (0.25 + 0.75 * t);
+        let alpha = (20. - n) * (0.026 + 0.015 * level);
         let bar = Rect::from_center_size(area.center() + vec2(x, 0.), vec2(width, height));
         p.gradient(
             bar,
             Corner::Capsule,
-            Color::hex(0xffdbff).fade(alpha),
-            Color::hex(0x9670ff).fade(alpha),
+            Color::WHITE.lerp(acc, 0.35).fade(alpha),
+            acc.fade(alpha),
             vec2(0.2, 1.),
         );
+    }
+    if let Some(img_id) = mark_img {
+        let sz = 58. * (0.72 + 0.28 * t);
+        let mark_rect = Rect::from_center_size(area.center(), Vec2::splat(sz));
+        p.image(mark_rect, 0., img_id, UV, text_color().fade(t));
     }
     drop(p);
     center(ui, sub(a, 0., 66., w, 38.), title, 30., Weight::Bold, WHITE);
@@ -220,9 +225,10 @@ pub fn link_text_ex(
     if w < 2. {
         return (false, false);
     }
+    let acc = accent_color();
     let b = rect(a.left(), a.top(), w, a.height());
     let (r, h) = hit(ui, key, b, label);
-    let c = base.lerp(ACCENT, h);
+    let c = base.lerp(acc, h);
     draw_text(ui, b, label, size, weight, c, false);
     if h > 0.01 {
         let y = a.center().y + size * 0.52 + 1.;
@@ -230,7 +236,7 @@ pub fn link_text_ex(
             vec2(b.left(), y),
             vec2(b.right(), y),
             1.25,
-            ACCENT.fade(h.min(1.)),
+            acc.fade(h.min(1.)),
         );
     }
     (r.clicked(), r.secondary_clicked)
@@ -652,7 +658,7 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
         .or(theme.play_bg)
         .or(theme.button_active_bg_bottom)
         .or(theme.button_active_bg)
-        .unwrap_or(Color::hex(0xdacfff))
+        .unwrap_or_else(|| Color::WHITE.lerp(accent_color(), 0.36))
         .fade(op);
     let fg = theme
         .play_color
@@ -711,7 +717,7 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     let act_bottom = theme
         .button_active_bg_bottom
         .or(theme.button_active_bg)
-        .unwrap_or(Color::hex(0xd8ceff));
+        .unwrap_or_else(|| Color::WHITE.lerp(accent_color(), 0.34));
     let border = theme
         .button_border
         .unwrap_or_else(|| Color::white(0.13 + h * 0.09))
