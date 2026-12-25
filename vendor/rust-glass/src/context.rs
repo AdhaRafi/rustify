@@ -377,7 +377,7 @@ impl Context {
             ime_area: None,
             next_image: 1,
             states: HashMap::new(),
-            retention: 300.0,
+            retention: 45.0,
             hidden: 0,
             repaint_at: None,
             waker: None,
@@ -613,7 +613,7 @@ impl Context {
     }
     /// Keeps the state of widgets that are not drawn for at least `keep`.
     /// State is dropped only when both this time and 1200 frames have passed
-    /// since it was last used. The default is five minutes.
+    /// since it was last used. The default is 45 seconds.
     pub fn set_retention(&mut self, keep: std::time::Duration) {
         self.retention = keep.as_secs_f64();
     }

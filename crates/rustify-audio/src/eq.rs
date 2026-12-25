@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 pub const EQ_BANDS: usize = 6;
 pub const EQ_FREQUENCIES: [f32; EQ_BANDS] = [60., 150., 400., 1000., 2400., 15000.];
-pub const EQ_MAX_DB: f32 = 6.;
+pub const EQ_MAX_DB: f32 = 12.;
 pub const PRO_FREQ: [f32; 12] = [
     30., 60., 95., 150., 250., 400., 630., 1000., 2400., 4800., 8000., 15000.,
 ];
@@ -115,25 +115,21 @@ impl EqConfig {
     }
     fn response(&self, fs: f32) -> impl Fn(f64) -> f64 {
         let cfg = self.sanitized();
-        let fs = fs.max(1000.) as f64;
-        let bands: [_; 12] = std::array::from_fn(|i| {
-            let w = std::f64::consts::TAU * (PRO_FREQ[i] as f64 / fs).min(0.45);
-            (
-                w.cos(),
-                (w.sin() / (2. * Q)).powi(2),
-                10f64.powf(cfg.gains[i] as f64 / 20.),
-            )
-        });
+        let fs = fs.max(1000.);
+        let low_shelf_index = if cfg.gains[0].abs() >= 0.0001 { 0 } else { 1 };
+        let bands: Vec<Biquad> = cfg
+            .gains
+            .iter()
+            .enumerate()
+            .filter(|(_, &g)| g.abs() >= 0.0001)
+            .map(|(i, &g)| Biquad::band(fs, i, g, low_shelf_index))
+            .collect();
+        let fs = fs as f64;
         move |freq| {
             let (s, c) = (std::f64::consts::TAU * freq / fs).sin_cos();
             let mut mag = 1.;
-            for &(cw, alpha, a2) in &bands {
-                if a2 == 1. {
-                    continue;
-                }
-                let u = (c - cw).powi(2);
-                let v = s * s * alpha;
-                mag *= (u + v * a2) / (u + v / a2);
+            for &b in &bands {
+                mag *= b.mag_sq(c, s);
             }
             mag
         }
@@ -196,8 +192,18 @@ struct Biquad {
     a2: f64,
 }
 impl Biquad {
+    fn band(fs: f32, index: usize, db: f32, low_shelf_index: usize) -> Self {
+        if index == low_shelf_index {
+            Self::low_shelf(fs, PRO_FREQ[index], db)
+        } else if index == PRO_FREQ.len() - 1 {
+            Self::high_shelf(fs, PRO_FREQ[index], db)
+        } else {
+            Self::peaking(fs, PRO_FREQ[index], db)
+        }
+    }
     fn peaking(fs: f32, freq: f32, db: f32) -> Self {
-        let w = std::f64::consts::TAU * (freq as f64 / fs as f64).min(0.45);
+        let fs = fs.max(1000.) as f64;
+        let w = std::f64::consts::TAU * (freq as f64 / fs).min(0.45);
         let a = 10f64.powf(db as f64 / 40.);
         let alpha = w.sin() / (2. * Q);
         let norm = 1. / (1. + alpha / a);
@@ -208,6 +214,52 @@ impl Biquad {
             a1: -2. * w.cos() * norm,
             a2: (1. - alpha / a) * norm,
         }
+    }
+    /// RBJ low-shelf biquad (slope S = 1.0, maximally flat Butterworth transition).
+    fn low_shelf(fs: f32, freq: f32, db: f32) -> Self {
+        let fs = fs.max(1000.) as f64;
+        let w = std::f64::consts::TAU * (freq as f64 / fs).clamp(0.0001, 0.45);
+        let (sin, cos) = w.sin_cos();
+        let a = 10f64.powf(db as f64 / 40.);
+        let beta = (2. * a).sqrt() * sin;
+        let a_plus = a + 1.;
+        let a_minus = a - 1.;
+        let norm = 1. / (a_plus + a_minus * cos + beta);
+        Self {
+            b0: a * (a_plus - a_minus * cos + beta) * norm,
+            b1: 2. * a * (a_minus - a_plus * cos) * norm,
+            b2: a * (a_plus - a_minus * cos - beta) * norm,
+            a1: -2. * (a_minus + a_plus * cos) * norm,
+            a2: (a_plus + a_minus * cos - beta) * norm,
+        }
+    }
+    /// RBJ high-shelf biquad (slope S = 1.0, maximally flat Butterworth transition).
+    fn high_shelf(fs: f32, freq: f32, db: f32) -> Self {
+        let fs = fs.max(1000.) as f64;
+        let w = std::f64::consts::TAU * (freq as f64 / fs).clamp(0.0001, 0.45);
+        let (sin, cos) = w.sin_cos();
+        let a = 10f64.powf(db as f64 / 40.);
+        let beta = (2. * a).sqrt() * sin;
+        let a_plus = a + 1.;
+        let a_minus = a - 1.;
+        let norm = 1. / (a_plus - a_minus * cos + beta);
+        Self {
+            b0: a * (a_plus + a_minus * cos + beta) * norm,
+            b1: -2. * a * (a_minus + a_plus * cos) * norm,
+            b2: a * (a_plus + a_minus * cos - beta) * norm,
+            a1: 2. * (a_minus - a_plus * cos) * norm,
+            a2: (a_plus - a_minus * cos - beta) * norm,
+        }
+    }
+    #[inline]
+    fn mag_sq(self, cos: f64, sin: f64) -> f64 {
+        let cos2 = 2. * cos * cos - 1.;
+        let sin2 = 2. * sin * cos;
+        let num_re = self.b0 + self.b1 * cos + self.b2 * cos2;
+        let num_im = self.b1 * sin + self.b2 * sin2;
+        let den_re = 1. + self.a1 * cos + self.a2 * cos2;
+        let den_im = self.a1 * sin + self.a2 * sin2;
+        (num_re * num_re + num_im * num_im) / (den_re * den_re + den_im * den_im)
     }
     fn lowpass(fs: f32, freq: f32, q: f32) -> Self {
         let fs = fs.max(1000.) as f64;
@@ -486,7 +538,6 @@ impl EqRuntime {
         }
     }
     fn update(&mut self) {
-        self.count = 0;
         for i in 0..12 {
             let d = self.target[i] - self.current[i];
             self.current[i] = if d.abs() < 0.0005 {
@@ -494,6 +545,10 @@ impl EqRuntime {
             } else {
                 self.current[i] + d * self.smooth
             };
+        }
+        let low_shelf_index = if self.current[0].abs() >= 0.0001 { 0 } else { 1 };
+        self.count = 0;
+        for i in 0..12 {
             let g = self.current[i];
             if g.abs() < 0.0001 {
                 for channel in &mut self.states {
@@ -502,7 +557,7 @@ impl EqRuntime {
             } else {
                 self.active[self.count] = i;
                 self.count += 1;
-                self.coeffs[i] = Biquad::peaking(self.fs, PRO_FREQ[i], g);
+                self.coeffs[i] = Biquad::band(self.fs, i, g, low_shelf_index);
             }
         }
     }
@@ -900,5 +955,122 @@ mod tests {
         assert!(cut < flat_mid * 0.55, "cut={cut} flat={flat_mid}");
         let mut rt3 = EqRuntime::new(Arc::new(EqShared::new()), 48000., 2);
         assert!((flat_hi - sine_rms(48000., 6000., &mut rt3, 48000)).abs() < 0.02);
+    }
+
+    #[test]
+    fn low_shelf_boosts_sub_bass_in_basic_and_pro() {
+        // Basic mode: 60 Hz (index 1) acts as a low shelf when 30 Hz (index 0) is 0 dB.
+        let basic_cfg = EqConfig::basic(true, [12., 0., 0., 0., 0., 0.]);
+        let eq = Arc::new(EqShared::new());
+        eq.configure(basic_cfg);
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        let flat_sub = sine_rms(
+            48000.,
+            25.,
+            &mut EqRuntime::new(Arc::new(EqShared::new()), 48000., 2),
+            48000,
+        );
+        let sub = sine_rms(48000., 25., &mut rt, 48000);
+        let sub_db = 20. * (sub / flat_sub).log10();
+        assert!(sub_db > 10.5, "expected basic 60 Hz low-shelf sub-bass boost, got {sub_db:.2} dB");
+        let mut resp = [0.; 2];
+        basic_cfg.response_db(48000., &[25., 60.], &mut resp);
+        assert!((resp[0] - sub_db).abs() < 0.25, "resp={} measured={sub_db}", resp[0]);
+        assert!((resp[1] - 6.).abs() < 0.2, "60 Hz shelf corner should be ~+6 dB, got {}", resp[1]);
+
+        // Pro mode: 30 Hz (index 0) acts as the low shelf.
+        let mut pro_cfg = EqConfig {
+            enabled: true,
+            preamp: Some(0.),
+            ..Default::default()
+        };
+        pro_cfg.gains[0] = 12.;
+        let eq = Arc::new(EqShared::new());
+        eq.configure(pro_cfg);
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        let pro_sub = sine_rms(48000., 18., &mut rt, 48000);
+        let flat_18 = sine_rms(
+            48000.,
+            18.,
+            &mut EqRuntime::new(Arc::new(EqShared::new()), 48000., 2),
+            48000,
+        );
+        let pro_db = 20. * (pro_sub / flat_18).log10();
+        assert!(pro_db > 9.0, "expected pro 30 Hz low-shelf boost at 18 Hz, got {pro_db:.2} dB");
+        pro_cfg.response_db(48000., &[18., 30.], &mut resp);
+        assert!((resp[0] - pro_db).abs() < 0.3, "resp={} measured={pro_db}", resp[0]);
+    }
+
+    #[test]
+    fn high_shelf_boosts_air_and_matches_response() {
+        let cfg = EqConfig::basic(true, [0., 0., 0., 0., 0., 12.]);
+        let eq = Arc::new(EqShared::new());
+        eq.configure(cfg);
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        let flat_18k = sine_rms(
+            48000.,
+            18000.,
+            &mut EqRuntime::new(Arc::new(EqShared::new()), 48000., 2),
+            24000,
+        );
+        let boosted_18k = sine_rms(48000., 18000., &mut rt, 24000);
+        let gain_db = 20. * (boosted_18k / flat_18k).log10();
+        assert!(gain_db > 8.0, "expected 15 kHz high-shelf air boost at 18 kHz, got {gain_db:.2} dB");
+        let flat_1k = sine_rms(
+            48000.,
+            1000.,
+            &mut EqRuntime::new(Arc::new(EqShared::new()), 48000., 2),
+            24000,
+        );
+        let mid_1k = sine_rms(48000., 1000., &mut rt, 24000);
+        assert!((20. * (mid_1k / flat_1k).log10()).abs() < 0.25);
+        let mut resp = [0.; 2];
+        cfg.response_db(48000., &[15000., 18000.], &mut resp);
+        assert!((resp[0] - 6.).abs() < 0.2, "15 kHz corner should be ~+6 dB, got {}", resp[0]);
+        assert!((resp[1] - gain_db).abs() < 0.2, "resp={} measured={gain_db}", resp[1]);
+    }
+
+    #[test]
+    fn max_db_range_allows_plus_minus_12_db_and_clamps_beyond() {
+        assert_eq!(EQ_MAX_DB, 12.);
+        let flat = sine_rms(
+            48000.,
+            1000.,
+            &mut EqRuntime::new(Arc::new(EqShared::new()), 48000., 2),
+            24000,
+        );
+        // +12 dB boost (and verify +20 dB clamps to +12 dB)
+        let eq = Arc::new(EqShared::new());
+        eq.configure(EqConfig::basic(true, [0., 0., 0., 20., 0., 0.]));
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        let boosted = sine_rms(48000., 1000., &mut rt, 24000);
+        let boost_db = 20. * (boosted / flat).log10();
+        assert!((boost_db - 12.).abs() < 0.25, "boost_db={boost_db}");
+
+        // -12 dB cut (and verify -20 dB clamps to -12 dB)
+        let eq = Arc::new(EqShared::new());
+        eq.configure(EqConfig::basic(true, [0., 0., 0., -20., 0., 0.]));
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        let cut = sine_rms(48000., 1000., &mut rt, 24000);
+        let cut_db = 20. * (cut / flat).log10();
+        assert!((cut_db + 12.).abs() < 0.25, "cut_db={cut_db}");
+    }
+
+    #[test]
+    fn bypass_ignores_max_boost_and_effects() {
+        let eq = Arc::new(EqShared::new());
+        eq.configure(EqConfig {
+            enabled: false,
+            gains: [12.; 12],
+            preamp: None,
+            effect: EqEffect::Underwater,
+        });
+        let mut rt = EqRuntime::new(eq, 48000., 2);
+        rt.begin_buffer();
+        for n in 0..2000 {
+            let x = (n as f32 * 0.13).sin() * 0.5;
+            let y = rt.process(0, x);
+            assert!((x - y).abs() < 1e-6, "bypass altered sample: {x} -> {y}");
+        }
     }
 }

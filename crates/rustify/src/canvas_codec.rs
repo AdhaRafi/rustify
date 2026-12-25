@@ -347,7 +347,7 @@ fn push_frame(
     vw: usize,
     vh: usize,
 ) -> Option<bool> {
-    if index >= 180 {
+    if index >= 96 {
         return Some(true);
     }
     if index < frames.len() {

@@ -171,8 +171,8 @@ impl Jobs {
                         *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
                     }
                 }
-                let (w, h, rgba) = if img.width().max(img.height()) > 600 {
-                    let thumb = img.thumbnail(600, 600);
+                let (w, h, rgba) = if img.width().max(img.height()) > 360 {
+                    let thumb = img.thumbnail(360, 360);
                     drop(img);
                     (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
                 } else {
@@ -371,6 +371,6 @@ impl Jobs {
 
 // Only short public Canvas clips. No audio, network protocols or persistent files.
 // Native NV12 uploads reuse one GPU texture for the whole loop.
-pub const VW: u32 = 288;
-pub const VH: u32 = 512;
-pub const FPS: f64 = 20.;
+pub const VW: u32 = 240;
+pub const VH: u32 = 426;
+pub const FPS: f64 = 12.;

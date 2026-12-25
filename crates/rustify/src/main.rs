@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod artist_modal;
+mod blackhole_stage;
 mod chrome;
 mod connect;
 mod credits;
@@ -77,6 +78,7 @@ struct Rustify {
     login_since: Option<f64>,
     css: css::CssWatcher,
     mini: mini_widget::MiniWidget,
+    was_minimized: bool,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -119,6 +121,7 @@ impl Rustify {
             std::process::exit(0);
         }
         if show {
+            self.was_minimized = false;
             if let Some(w) = &self.window {
                 if self.mini.active {
                     let pos = self.mini.exit(w);
@@ -150,11 +153,15 @@ impl Rustify {
             if let Some(w) = &self.window {
                 if !tray::can_hide() {
                     w.set_minimized(true);
+                    self.was_minimized = true;
+                    native::trim_working_set();
                     return;
                 }
                 w.set_visible(false);
             }
             tray::set_visible(false);
+            self.was_minimized = true;
+            native::trim_working_set();
         }
     }
     fn shutdown(&mut self) {
@@ -345,6 +352,10 @@ impl App for Rustify {
         Some(Duration::from_millis(400))
     }
     fn minimized_update(&mut self) {
+        if !self.was_minimized {
+            self.was_minimized = true;
+            native::trim_working_set();
+        }
         self.sync_tray_visibility();
         self.pump_tray();
         if let Some(d) = &mut self.desk {
@@ -398,6 +409,7 @@ impl App for Rustify {
         }
     }
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+        self.was_minimized = false;
         self.sync_tray_visibility();
         self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
@@ -462,7 +474,6 @@ impl App for Rustify {
                     mini_widget::MiniAction::None => {}
                 }
             } else {
-                ctx.request_repaint_after(Duration::from_millis(400));
                 d.tick(ctx);
                 d.shell(ctx, self.glow.unwrap());
                 d.windows(self.window.as_deref());
@@ -498,7 +509,6 @@ impl App for Rustify {
                 }
             }
         } else {
-            ctx.request_repaint_after(Duration::from_millis(400));
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx);
             if let Some(w) = &self.window {
@@ -532,6 +542,8 @@ impl App for Rustify {
         {
             ctx.hide_window();
             tray::set_visible(false);
+            self.was_minimized = true;
+            native::trim_working_set();
             return false;
         }
         self.shutdown();
@@ -551,7 +563,7 @@ fn run_app() -> Result<(), String> {
         instance::Start::Existing => return Ok(()),
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+        .worker_threads(2)
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
@@ -566,6 +578,7 @@ fn run_app() -> Result<(), String> {
         login_since: None,
         css: css::CssWatcher::new(css::default_css_path()),
         mini: mini_widget::MiniWidget::default(),
+        was_minimized: false,
     };
     let result = run(
         Options {

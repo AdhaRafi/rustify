@@ -243,6 +243,8 @@ struct Live {
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
     ime: Option<Rect>,
+    /// Whether the current swapchain configuration has already presented a frame.
+    presented: bool,
 }
 
 /// Shortest time between frames that the GPU surface does not pace.
@@ -433,7 +435,18 @@ impl<A: App> Host<A> {
         let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
-        Ok(Live { window, gpu, surface, config, renderer, raster, cursor: Cursor::Default, access, ime: None })
+        Ok(Live {
+            window,
+            gpu,
+            surface,
+            config,
+            renderer,
+            raster,
+            cursor: Cursor::Default,
+            access,
+            ime: None,
+            presented: false,
+        })
     }
 
     fn frame(&mut self) {
@@ -445,7 +458,10 @@ impl<A: App> Host<A> {
         if (width, height) != (live.config.width, live.config.height) {
             live.config.width = width;
             live.config.height = height;
-            if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
+            if live.raster.is_none() {
+                live.surface.configure(&live.gpu.device, &live.config);
+                live.presented = false;
+            }
         }
         let now = Instant::now();
         let mut interval = 0.0;
@@ -503,31 +519,43 @@ impl<A: App> Host<A> {
 
         let enc;
         if let Some(renderer) = &mut live.renderer {
-            use wgpu::CurrentSurfaceTexture as C;
-            let frame = match live.surface.get_current_texture() {
-                C::Success(t) => t,
-                C::Suboptimal(t) => {
-                    // Use it now, reconfigure on the next frame.
-                    live.config.width = 0;
-                    t
-                }
-                C::Outdated | C::Lost => {
-                    live.surface.configure(&live.gpu.device, &live.config);
-                    self.redraw = true;
-                    return;
-                }
-                _ => {
-                    self.redraw = !live.window.is_minimized().unwrap_or(false);
-                    return;
-                }
-            };
-            enc = Instant::now();
-            let view = frame.texture.create_view(&Default::default());
-            renderer.render(&self.ctx.paint.data, &view, width, height);
-            self.info.gpu = renderer.frame_stats;
-            live.window.pre_present_notify();
-            live.gpu.queue.present(frame);
-            self.paced = true;
+            let prepared = renderer.prepare(&self.ctx.paint.data, width, height);
+            if !prepared.has_damage() && live.presented {
+                enc = Instant::now();
+                renderer.skip_present(&self.ctx.paint.data);
+                self.info.gpu = renderer.frame_stats;
+            } else {
+                use wgpu::CurrentSurfaceTexture as C;
+                let frame = match live.surface.get_current_texture() {
+                    C::Success(t) => t,
+                    C::Suboptimal(t) => {
+                        // Use it now, reconfigure on the next frame.
+                        live.config.width = 0;
+                        t
+                    }
+                    C::Outdated | C::Lost => {
+                        live.surface.configure(&live.gpu.device, &live.config);
+                        live.presented = false;
+                        renderer.invalidate();
+                        self.redraw = true;
+                        return;
+                    }
+                    _ => {
+                        live.presented = false;
+                        renderer.invalidate();
+                        self.redraw = !live.window.is_minimized().unwrap_or(false);
+                        return;
+                    }
+                };
+                enc = Instant::now();
+                let view = frame.texture.create_view(&Default::default());
+                renderer.render_prepared(&self.ctx.paint.data, &view, width, height, prepared);
+                self.info.gpu = renderer.frame_stats;
+                live.window.pre_present_notify();
+                live.gpu.queue.present(frame);
+                live.presented = true;
+                self.paced = true;
+            }
         } else {
             enc = Instant::now();
             #[cfg(windows)]
@@ -615,15 +643,20 @@ impl<A: App> Host<A> {
                 HostCommand::OpenUrl(u) => open_url(&u),
                 HostCommand::Close => if self.app.close_requested(&mut self.ctx) { el.exit() },
                 HostCommand::Hide => {
-                    if let Some(l) = &self.live {
+                    if let Some(l) = &mut self.live {
                         l.window.set_visible(false);
+                        if let Some(renderer) = &mut l.renderer {
+                            renderer.release_targets();
+                        }
+                        l.presented = false;
                     }
                 }
                 HostCommand::Show => {
-                    if let Some(l) = &self.live {
+                    if let Some(l) = &mut self.live {
                         l.window.set_visible(true);
                         l.window.set_minimized(false);
                         l.window.focus_window();
+                        l.presented = false;
                         self.redraw = true;
                     }
                 }
@@ -857,8 +890,17 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
             WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                if let Some(l) = &mut self.live {
+                    l.presented = false;
+                }
+            }
+            WindowEvent::Occluded(false) => {
+                if let Some(l) = &mut self.live {
+                    l.presented = false;
+                }
+            }
+            WindowEvent::ThemeChanged(_) => {}
             _ => dirty = false,
         }
         self.redraw |= dirty;
@@ -875,10 +917,19 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         self.run_commands(el);
         let Some(live) = &mut self.live else { return };
         let now = Instant::now();
-        if let Some(dt) = self.app.minimized_interval()
-            && (live.window.is_minimized() == Some(true)
-                || live.window.is_visible() == Some(false))
-        {
+        let minimized = live.window.is_minimized() == Some(true);
+        let hidden = live.window.is_visible() == Some(false);
+        if minimized {
+            if let Some(renderer) = &mut live.renderer {
+                renderer.release_targets();
+            }
+            live.presented = false;
+        }
+        if let Some(dt) = self.app.minimized_interval() && (minimized || hidden) {
+            if let Some(renderer) = &mut live.renderer {
+                renderer.release_targets();
+            }
+            live.presented = false;
             if now.duration_since(self.last) >= dt {
                 self.last = now;
                 self.app.minimized_update();

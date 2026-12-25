@@ -332,10 +332,13 @@ impl Desk {
             self.v.stage.jump = false;
             if self.v.pane == Pane::Lyrics {
                 self.show_mode(1, now)
+            } else if self.extra.stage_style.enabled {
+                self.show_mode(2, now)
             }
             self.v.pane = Pane::None;
         } else {
-            self.v.fullscreen = false
+            self.v.fullscreen = false;
+            self.v.stage.style_open = false;
         }
     }
     pub fn bar(&mut self, ui: &mut Ui, a: Rect) {
@@ -626,7 +629,12 @@ impl Desk {
             (
                 Icon::Lyrics,
                 tr("Lyrics"),
-                self.v.pane == Pane::Lyrics || self.v.expanded && self.v.stage.mode == 1,
+                self.v.pane == Pane::Lyrics
+                    || self.v.expanded
+                        && (self.v.stage.mode == 1
+                            || (self.v.stage.mode == 2
+                                && self.extra.stage_style.layout
+                                    == blackhole_stage::StageLayout::LyricFocus)),
             ),
             (Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue),
         ];
@@ -634,8 +642,19 @@ impl Desk {
             let b = rect(xx, a.center().y - step * 0.5, step, step);
             if icon(ui, label, b, s, label, on) {
                 match s {
+                    Icon::Lyrics if self.v.expanded && self.v.stage.mode == 2 => {
+                        self.extra.stage_style.layout = if self.extra.stage_style.layout
+                            == blackhole_stage::StageLayout::LyricFocus
+                        {
+                            blackhole_stage::StageLayout::Standard
+                        } else {
+                            blackhole_stage::StageLayout::LyricFocus
+                        };
+                        self.save();
+                    }
                     Icon::Lyrics if self.v.expanded => {
-                        self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ui.ctx.time)
+                        let fallback = if self.extra.stage_style.enabled { 2 } else { 0 };
+                        self.show_mode(if self.v.stage.mode == 1 { fallback } else { 1 }, ui.ctx.time)
                     }
                     Icon::Lyrics => self.v.pane = if on { Pane::None } else { Pane::Lyrics },
                     _ => self.v.pane = if on { Pane::None } else { Pane::Queue },
@@ -1039,7 +1058,8 @@ impl Desk {
                     })
                 } else {
                     if let Some(song) = &audio.now_playing {
-                        self.verse(ui, ui.available(), song, audio.position_ms, false, false)
+                        let pos = self.smooth_position_ms(ui.ctx.time);
+                        self.verse(ui, ui.available(), song, pos, false, false)
                     } else {
                         empty(
                             ui,

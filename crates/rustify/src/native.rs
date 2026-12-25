@@ -29,13 +29,15 @@ pub fn tune_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn tune_allocator() {}
 
-/// Releases freed heap and cold pages back to Windows (matching what the OS
-/// does automatically on a standard taskbar minimize).
+/// Compacts the process heap and releases freed/cold pages back to Windows
+/// (matching what the OS does automatically on a standard taskbar minimize).
 #[cfg(windows)]
 pub fn trim_working_set() {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> isize;
+        fn GetProcessHeap() -> isize;
+        fn HeapCompact(heap: isize, flags: u32) -> usize;
         fn SetProcessWorkingSetSize(
             process: isize,
             min_size: usize,
@@ -43,6 +45,10 @@ pub fn trim_working_set() {
         ) -> i32;
     }
     unsafe {
+        let heap = GetProcessHeap();
+        if heap != 0 {
+            let _ = HeapCompact(heap, 0);
+        }
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
@@ -180,7 +186,7 @@ pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
                     Some(&mut sample),
                 )
                 .ok()?;
-            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || frames.len() >= 180 {
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 || frames.len() >= 96 {
                 break;
             }
             let Some(s) = sample else { continue };
@@ -213,7 +219,7 @@ pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
                 }
             }
             let frame = Arc::new(scale(&tmp, w, h, pitch, rows));
-            while frames.len() < index.min(179) {
+            while frames.len() < index.min(95) {
                 frames.push(frames.last().cloned().unwrap_or_else(|| frame.clone()))
             }
             frames.push(frame);

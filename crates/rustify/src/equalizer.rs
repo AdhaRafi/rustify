@@ -301,15 +301,25 @@ impl Desk {
         let w = width - 32.;
         surface(ui, card, 24., 0.);
         let head = sub(card, 16., 10., w, 38.);
+        let badge_w = (ui
+            .ctx
+            .measure(tr("Off"), 12., Weight::Semibold)
+            .x
+            .max(ui.ctx.measure(tr("On"), 12., Weight::Semibold).x)
+            + 20.)
+            .max(42.);
+        let badge_x = w - 54. - 8. - badge_w;
+        let mode_x = badge_x - 12. - 154.;
         text(
             ui,
-            sub(head, 1., 0., w - 230., 38.),
+            sub(head, 1., 0., (mode_x - 12.).max(80.), 38.),
             tr("Equalizer"),
             19.,
             Weight::Bold,
             WHITE,
         );
-        if w > 535. {
+        let device_w = mode_x - 115. - 16.;
+        if device_w > 140. {
             let device = match &self.extra.output {
                 None => tr("System default"),
                 Some(id) => self
@@ -320,7 +330,7 @@ impl Desk {
                     .map(|(_, v)| v.as_str())
                     .unwrap_or(tr("Selected output")),
             };
-            let b = sub(head, 115., 0., w - 359., 38.);
+            let b = sub(head, 115., 0., device_w, 38.);
             ui.painter().icon(
                 vec2(b.left() + 10., b.center().y),
                 16.,
@@ -347,7 +357,7 @@ impl Desk {
         }
         let mut mode = self.extra.eq_pro as usize;
         if ui
-            .in_rect("eq-mode", sub(head, w - 226., 1., 154., 36.), |ui| {
+            .in_rect("eq-mode", sub(head, mode_x, 1., 154., 36.), |ui| {
                 ui.add(Segmented::new(&mut mode, &[tr("Basic"), tr("Pro")]).width(154.))
             })
             .changed()
@@ -357,6 +367,11 @@ impl Desk {
                 self.extra.eq_name = None;
             }
         }
+        let badge = sub(head, badge_x, 7., badge_w, 24.);
+        let badge_r = ui.interact(ui.make_id("eq-status"), badge, Sense::Click);
+        if badge_r.clicked() {
+            self.extra.eq_enabled = !self.extra.eq_enabled;
+        }
         ui.in_rect("eq-switch", sub(head, w - 54., 2., 54., 34.), |ui| {
             ui.add(Toggle::new(&mut self.extra.eq_enabled).scale(0.86))
         });
@@ -365,6 +380,20 @@ impl Desk {
             self.extra.eq_enabled,
             Tuning::SMOOTH,
         );
+        let status_label = if self.extra.eq_enabled {
+            tr("On")
+        } else {
+            tr("Off")
+        };
+        let status_bg = Color::white(0.06).lerp(accent_color().fade(0.22), on);
+        let status_stroke = Color::white(0.14).lerp(accent_color().fade(0.55), on);
+        let status_fg = MUTED.lerp(accent_color().lerp(WHITE, 0.35), on);
+        {
+            let mut p = ui.painter();
+            p.fill(badge, Corner::Capsule, status_bg);
+            p.stroke(badge, Corner::Capsule, 1., status_stroke);
+        }
+        center(ui, badge, status_label, 12., Weight::Semibold, status_fg);
         let b = sub(card, 16., 57., w, 38.);
         let compact = w < 530.;
         let menu_w = (w - if compact { 191. } else { 335. }).clamp(112., 256.);
@@ -411,6 +440,9 @@ impl Desk {
         });
         if picked {
             self.extra.preset(selected);
+            if selected != 0 {
+                self.extra.eq_enabled = true;
+            }
             self.v.eq.naming = false;
             self.v.eq.deleting = None;
         }
@@ -534,13 +566,15 @@ impl Desk {
         }
         let plot = sub(card, 13., 104. + dy, width - 26., 235.);
         let mut cfg = self.extra.eq_config();
-        if self.chart(ui, plot, &mut cfg, 0.48 + 0.52 * on, &mut held) {
+        let dim = 0.22 + 0.78 * on;
+        if self.chart(ui, plot, &mut cfg, dim, on, &mut held) {
             self.extra.eq_gains = BASIC.map(|i| cfg.gains[i]);
             if self.extra.eq_pro {
                 self.extra.eq_detail = DETAIL.map(|i| cfg.gains[i]);
             }
             self.extra.eq_name = None;
             self.extra.eq_preset = EQ_CUSTOM;
+            self.extra.eq_enabled = true;
         }
         let foot = sub(card, 16., 347. + dy, w, 36.);
         let mut auto = self.extra.eq_preamp.is_none();
@@ -565,16 +599,21 @@ impl Desk {
             tr("Auto preamp"),
             14.,
             Weight::Semibold,
-            WHITE,
+            MUTED.lerp(WHITE, on),
         );
         let value = self.extra.eq_preamp.unwrap_or(amp);
+        let preamp_label = if self.extra.eq_enabled {
+            db(value)
+        } else {
+            tr("Bypassed").into()
+        };
         center(
             ui,
-            sub(foot, 166., 0., 83., 36.),
-            &db(value),
+            sub(foot, 166., 0., 86., 36.),
+            &preamp_label,
             14.,
             Weight::Semibold,
-            ACCENT,
+            if self.extra.eq_enabled { ACCENT } else { MUTED },
         );
         if !auto {
             let r = if narrow {
@@ -619,7 +658,11 @@ impl Desk {
                 .show(ui)
         });
         if picked_fx {
-            self.extra.eq_effect = EqEffect::ALL[fx_idx.min(EqEffect::ALL.len() - 1)].index() as u8;
+            let fx = EqEffect::ALL[fx_idx.min(EqEffect::ALL.len() - 1)];
+            self.extra.eq_effect = fx.index() as u8;
+            if fx != EqEffect::None {
+                self.extra.eq_enabled = true;
+            }
         }
         if w > 600. {
             let selected_fx = EqEffect::from_index(self.extra.eq_effect as usize);
@@ -817,6 +860,7 @@ impl Desk {
         a: Rect,
         cfg: &mut EqConfig,
         dim: f32,
+        on: f32,
         held: &mut bool,
     ) -> bool {
         let indices: &[usize] = if self.extra.eq_pro { &ALL } else { &BASIC };
@@ -887,8 +931,8 @@ impl Desk {
                 p.gradient(
                     b,
                     Corner::Capsule,
-                    tint(i as f32 / bars as f32).fade(0.23 * dim),
-                    accent_color().fade(0.025),
+                    band_color(i as f32 / bars as f32, on).fade(0.23 * dim),
+                    MUTED.lerp(accent_color(), on).fade(0.025 * dim),
                     vec2(0., 1.),
                 );
             }
@@ -900,16 +944,19 @@ impl Desk {
             if !matches!(&self.v.eq.measured,Some((c,hz,_)) if c==cfg && *hz==rate) {
                 let freqs: Vec<_> = (0..=256).map(|k| log_hz(k as f32 / 256.)).collect();
                 let mut values = vec![0.; freqs.len()];
-                cfg.response_db(rate as f32, &freqs, &mut values);
+                if cfg.enabled {
+                    cfg.response_db(rate as f32, &freqs, &mut values);
+                }
                 self.v.eq.measured = Some((*cfg, rate, values));
             }
             if let Some((_, _, values)) = &self.v.eq.measured {
-                response_plot(ui, graph, values, dim);
+                response_plot(ui, graph, values, dim, on, cfg.enabled);
             }
             return false;
         }
+        let step_db = EQ_MAX_DB / 2.;
         for i in -2..=2 {
-            let y = mid - i as f32 * 3. * scale;
+            let y = mid - i as f32 * step_db * scale;
             ui.painter().line(
                 vec2(graph.left(), y),
                 vec2(graph.right(), y),
@@ -918,8 +965,8 @@ impl Desk {
             );
             center(
                 ui,
-                rect(a.left() + 3., y - 10., 31., 20.),
-                ["−6", "−3", "0", "+3", "+6"][(i + 2) as usize],
+                rect(a.left() + 2., y - 10., 33., 20.),
+                ["−12", "−6", "0", "+6", "+12"][(i + 2) as usize],
                 11.,
                 Weight::Medium,
                 MUTED,
@@ -984,7 +1031,7 @@ impl Desk {
                     "{rate} Hz equalizer",
                     &[("rate", &PRO_FREQ[i].to_string())],
                 ))
-                .numeric(v as f64, -6., 6., Some(0.5));
+                .numeric(v as f64, -(EQ_MAX_DB as f64), EQ_MAX_DB as f64, Some(0.5));
             }
             *held |= r.held;
             if r.hovered || r.held {
@@ -1002,7 +1049,7 @@ impl Desk {
             let value = ui.ctx.animate(value_id, v, Tuning::new(0.26, 0.87));
             let y = mid - value * scale;
             points[k] = vec2(x, y);
-            let hue = tint(k as f32 / (count - 1) as f32);
+            let hue = band_color(k as f32 / (count - 1) as f32, on);
             let mut p = ui.painter();
             p.line(
                 vec2(x, graph.top()),
@@ -1030,7 +1077,12 @@ impl Desk {
                 &label,
                 size,
                 Weight::Semibold,
-                if v == 0. { MUTED } else { hue.lerp(WHITE, 0.4) }.fade(dim),
+                if v == 0. {
+                    MUTED
+                } else {
+                    hue.lerp(WHITE, 0.4 * on)
+                }
+                .fade(0.28 + 0.72 * on),
             );
             center(
                 ui,
@@ -1041,7 +1093,7 @@ impl Desk {
                 MUTED.lerp(WHITE, hot),
             );
         }
-        curve(ui, &points[..count], &hover, dim, dx);
+        curve(ui, &points[..count], &hover, dim, on, dx);
         changed
     }
 }
@@ -1072,8 +1124,8 @@ fn undo_button(ui: &mut Ui, a: Rect, redo: bool) -> bool {
 fn log_hz(t: f32) -> f32 {
     20. * 1000f32.powf(t)
 }
-fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
-    let span = (values.iter().map(|v| v.abs()).fold(6., f32::max) / 6.).ceil() * 6.;
+fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32, on: f32, enabled: bool) {
+    let span = (values.iter().map(|v| v.abs()).fold(EQ_MAX_DB, f32::max) / 6.).ceil() * 6.;
     let y = |v: f32| g.center().y - v / span * g.height() * 0.5;
     for i in -2..=2 {
         let v = i as f32 * span / 2.;
@@ -1118,11 +1170,12 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
         );
     }
     let point = |i: usize| vec2(g.left() + g.width() * i as f32 / 256., y(values[i]));
+    let line_alpha = if enabled { dim } else { 0.42 };
     let mut p = ui.painter();
     for i in 1..values.len() {
-        let col = tint(i as f32 / 256.);
-        p.line(point(i - 1), point(i), 9., col.fade(0.07 * dim));
-        p.line(point(i - 1), point(i), 2.6, col.fade(dim));
+        let col = band_color(i as f32 / 256., on);
+        p.line(point(i - 1), point(i), 9., col.fade(0.07 * dim * on));
+        p.line(point(i - 1), point(i), 2.6, col.fade(line_alpha));
     }
     let r = ui.interact(ui.make_id("eq-inspect"), g, Sense::Hover);
     if let Some(pos) = r.pointer.filter(|_| r.hovered) {
@@ -1137,7 +1190,7 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
         ui.painter().fill(
             Rect::from_center_size(v, Vec2::splat(11.)),
             Corner::Capsule,
-            WHITE,
+            MUTED.lerp(WHITE, on),
         );
         let label = format!(
             "{:.0} Hz   ·   {:+.2} dB",
@@ -1150,18 +1203,25 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
             &label,
             14.,
             Weight::Semibold,
-            WHITE,
+            MUTED.lerp(WHITE, on),
         );
     } else {
         center(
             ui,
             rect(g.left(), g.top() - 36., g.width(), 24.),
-            tr("Hover to inspect gain"),
+            if enabled {
+                tr("Hover to inspect gain")
+            } else {
+                tr("Bypassed (0 dB)")
+            },
             13.,
             Weight::Medium,
             MUTED,
         );
     }
+}
+fn band_color(t: f32, on: f32) -> Color {
+    MUTED.lerp(tint(t), on)
 }
 fn tint(t: f32) -> Color {
     if let Some(custom) = css::active().accent {
@@ -1190,7 +1250,7 @@ fn frequency(indices: &[usize], x: f32) -> f32 {
     let b = PRO_FREQ[indices[i + 1]];
     (a * (b / a).powf(x - i as f32)).clamp(16., 22000.)
 }
-fn curve(ui: &mut Ui, points: &[Vec2], hover: &[f32], dim: f32, dx: f32) {
+fn curve(ui: &mut Ui, points: &[Vec2], hover: &[f32], dim: f32, on: f32, dx: f32) {
     let n = points.len();
     let mut p = ui.painter();
     let slope = |i: usize| {
@@ -1217,34 +1277,37 @@ fn curve(ui: &mut Ui, points: &[Vec2], hover: &[f32], dim: f32, dx: f32) {
                 + (b.y - a.y) * t * t * (3. - 2. * t)
                 + t * (1. - t) * ((1. - t) * slope(i) - t * slope(i + 1));
             let next = vec2(a.x + t * (b.x - a.x), y);
-            let hue = tint((i as f32 + t) / (n - 1) as f32);
-            p.line(prev, next, 8., hue.fade(0.065 * dim));
+            let hue = band_color((i as f32 + t) / (n - 1) as f32, on);
+            p.line(prev, next, 8., hue.fade(0.065 * dim * on));
             p.line(prev, next, 2.7, hue.fade(dim));
             prev = next;
         }
     }
+    let knob_light = MUTED.lerp(WHITE, on);
     for (i, &pt) in points.iter().enumerate() {
         let h = hover[i];
-        let hue = tint(i as f32 / (n - 1) as f32);
+        let hue = band_color(i as f32 / (n - 1) as f32, on);
         let knob = Rect::from_center_size(pt, Vec2::splat(15. + 4. * h));
-        p.shadow(
-            knob,
-            Corner::Capsule,
-            11. + h * 4.,
-            hue.fade((0.42 + h * 0.25) * dim),
-        );
-        p.fill(
-            knob.shrink(-4. - 2. * h),
-            Corner::Capsule,
-            hue.fade((0.13 + 0.16 * h) * dim),
-        );
+        if on > 0.01 {
+            p.shadow(
+                knob,
+                Corner::Capsule,
+                11. + h * 4.,
+                hue.fade((0.42 + h * 0.25) * dim * on),
+            );
+            p.fill(
+                knob.shrink(-4. - 2. * h),
+                Corner::Capsule,
+                hue.fade((0.13 + 0.16 * h) * dim * on),
+            );
+        }
         p.gradient(
             knob,
             Corner::Capsule,
-            WHITE.fade(dim),
-            hue.lerp(WHITE, 0.48).fade(dim),
+            knob_light.fade(dim),
+            hue.lerp(WHITE, 0.48 * on).fade(dim),
             vec2(0., 1.),
         );
-        p.stroke(knob, Corner::Capsule, 1., WHITE.fade(dim));
+        p.stroke(knob, Corner::Capsule, 1., knob_light.fade(dim));
     }
 }

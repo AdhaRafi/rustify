@@ -52,6 +52,8 @@ impl Desk {
             } else if self.v.editing {
                 ctx.set_focus(None);
                 self.v.editing = false
+            } else if self.v.stage.style_open {
+                self.v.stage.style_open = false
             } else if self.v.fullscreen {
                 self.v.fullscreen = false
             } else if self.v.pane != Pane::None {
@@ -87,8 +89,17 @@ impl Desk {
             self.toggle()
         }
         if ctx.input.take_key(Key::Char('l')) {
-            if self.v.expanded {
-                self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ctx.time)
+            if self.v.expanded && self.v.stage.mode == 2 {
+                self.extra.stage_style.layout =
+                    if self.extra.stage_style.layout == blackhole_stage::StageLayout::LyricFocus {
+                        blackhole_stage::StageLayout::Standard
+                    } else {
+                        blackhole_stage::StageLayout::LyricFocus
+                    };
+                self.save();
+            } else if self.v.expanded {
+                let fallback = if self.extra.stage_style.enabled { 2 } else { 0 };
+                self.show_mode(if self.v.stage.mode == 1 { fallback } else { 1 }, ctx.time)
             } else {
                 self.v.pane = if self.v.pane == Pane::Lyrics {
                     Pane::None
@@ -104,10 +115,14 @@ impl Desk {
                 Pane::Queue
             }
         }
-        if command(ctx, Key::Left) {
+        if command(ctx, Key::Left)
+            || (self.v.expanded && self.v.stage.mode == 2 && ctx.input.take_key(Key::Left))
+        {
             self.skip(-1)
         }
-        if command(ctx, Key::Right) {
+        if command(ctx, Key::Right)
+            || (self.v.expanded && self.v.stage.mode == 2 && ctx.input.take_key(Key::Right))
+        {
             self.skip(1)
         }
         if command(ctx, Key::Up) {

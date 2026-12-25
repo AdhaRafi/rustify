@@ -3,7 +3,6 @@
 use crate::{
     context::Context,
     paint::{Cmd, MaskInst, ShapeInst},
-    text::SPRITE_ATLAS_SIZE,
 };
 use std::collections::HashMap;
 
@@ -43,7 +42,7 @@ impl Raster {
         text.atlas_reset = false;
         for u in text.uploads.drain(..) {
             let (t, n, b) = if u.color {
-                (&mut self.sprite, SPRITE_ATLAS_SIZE as usize, 4)
+                (&mut self.sprite, text.sprite_atlas_size as usize, 4)
             } else {
                 (&mut self.glyph, text.atlas_size as usize, 1)
             };

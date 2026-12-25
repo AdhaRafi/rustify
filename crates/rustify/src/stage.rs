@@ -4,16 +4,38 @@ use changes::Change;
 use menus::Menu;
 use rust_glass::widgets::scroll::{scroll_offset, scroll_to, set_scroll_offset};
 use std::sync::atomic::Ordering;
-#[derive(Default)]
 pub struct Stage {
     pub mode: usize,
     pub reset: bool,
     pub jump: bool,
+    pub style_open: bool,
+    pub recent_tracks: Vec<Track>,
     old: Option<(Track, u64)>,
     since: f64,
     mode_since: f64,
     sign: f32,
     requested: i8,
+}
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            mode: 2,
+            reset: false,
+            jump: false,
+            style_open: false,
+            recent_tracks: Vec::new(),
+            old: None,
+            since: 0.,
+            mode_since: 0.,
+            sign: 0.,
+            requested: 0,
+        }
+    }
+}
+impl Stage {
+    pub(crate) fn slide_sign(&self) -> f32 {
+        self.sign
+    }
 }
 pub(crate) fn phase(time: f64, start: f64, duration: f64) -> f32 {
     let x = ((time - start) / duration).clamp(0., 1.) as f32;
@@ -98,7 +120,10 @@ impl Desk {
     pub fn show_mode(&mut self, mode: usize, now: f64) {
         if mode != self.v.stage.mode {
             self.v.stage.mode_since = now;
-            self.v.stage.mode = mode
+            self.v.stage.mode = mode;
+        }
+        if mode != 2 {
+            self.v.stage.style_open = false;
         }
         if self.v.pane == Pane::Lyrics {
             self.v.pane = Pane::None
@@ -114,6 +139,11 @@ impl Desk {
         if self.audio.now_playing.as_ref().map(|t| &t.uri)
             != next.now_playing.as_ref().map(|t| &t.uri)
         {
+            if let Some(prev) = self.audio.now_playing.clone() {
+                self.v.stage.recent_tracks.retain(|t| t.uri != prev.uri);
+                self.v.stage.recent_tracks.insert(0, prev);
+                self.v.stage.recent_tracks.truncate(8);
+            }
             let sign = if self.v.stage.requested < 0 { -1. } else { 1. };
             self.v.stage.sign = sign;
             self.v.stage.requested = 0;
@@ -138,255 +168,360 @@ impl Desk {
         }
     }
     pub fn full(&mut self, ctx: &mut Context, area: Rect, t: f32) {
+        if !self.v.expanded {
+            self.v.stage.style_open = false;
+        }
         let audio = self.audio.clone();
-        let id = Id::new("stage");
-        let layer = ctx.layer(id, Order::Window);
-        let mut ui = Ui::new(ctx, layer, id, area);
-        let ui = &mut ui;
-        let aperture = area.scale_from_center(t.sqrt(), t);
-        ui.clip = aperture;
-        ui.opacity = t;
-        ui.interact(id.with("shield"), area, Sense::Hover);
-        let glow = if self.extra.canvas
-            && !self.extra.reduce
-            && !self.extra.plain
-            && self.v.stage.mode == 0
-        {
-            self.movie.light()
-        } else {
-            None
-        };
-        let (left, right) = glow
-            .map(|(l, r)| (l.fade(0.32), r.fade(0.28)))
-            .unwrap_or((Color::black(0.03), Color::black(0.15)));
-        let lyrics_dim = ui
-            .ctx
-            .animate_bool(
-                id.with("lyrics-dim"),
-                self.v.stage.mode == 1,
-                Tuning::SMOOTH,
-            )
-            .clamp(0., 1.);
-        {
-            let mut p = ui.painter();
-            p.gradient(
-                aperture,
-                32.,
-                left.lerp(Color::black(0.38), lyrics_dim),
-                right.lerp(Color::black(0.42), lyrics_dim),
-                vec2(1., 0.26),
-            );
-            p.stroke(aperture, 32., 1., Color::white(0.14));
-        }
         let top = area.shrink(12.);
-        if icon(
-            ui,
-            "down",
-            sub(top, 0., 0., 40., 40.),
-            Icon::ChevronDown,
-            tr("Back to library"),
-            false,
-        ) {
-            self.v.expanded = false;
-            self.v.fullscreen = false
-        }
-        let r = top.right() - 40.;
-        let Some(song) = &audio.now_playing else {
-            empty(
-                ui,
-                Icon::Music,
-                tr("Choose a song"),
-                tr("Press Space for Liked Songs."),
-            );
-            return;
-        };
-        let last_scroll = scroll_offset(ui, "now").y;
-        let scrolled = last_scroll > 24.;
-        let canvas_ready = self.movie.available == Some(true) && self.movie.uri == song.uri;
-        let label = sub(top, 52., 0., (top.width() - 330.).max(40.), 40.);
-        text(
-            ui,
-            label,
-            &audio.context_label,
-            16.,
-            Weight::Semibold,
-            WHITE,
-        );
-        if hit(ui, "ctx", label, tr("Open context")).0.clicked() && !audio.context_uri.is_empty() {
-            self.open(ui.ctx, &audio.context_uri)
-        }
-        for (n, (i, s, on, enabled)) in [
-            (
-                Icon::Music,
-                tr("Artwork"),
-                self.v.stage.mode == 0 && (!self.extra.canvas || !canvas_ready) && !scrolled,
-                true,
-            ),
-            (
-                Icon::Photo,
-                tr("Canvas"),
-                self.extra.canvas && self.v.stage.mode == 0 && canvas_ready && !scrolled,
-                canvas_ready,
-            ),
-            (
-                Icon::User,
-                tr("Artist & credits"),
-                self.v.stage.mode == 0 && scrolled,
-                true,
-            ),
-            (Icon::Mic, tr("Lyrics"), self.v.stage.mode == 1, true),
-            (Icon::Ellipsis, tr("Track options"), false, true),
-            (
-                Icon::Expand,
-                tr("Full screen  ·  F11"),
-                self.v.fullscreen,
-                true,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
+        let style_anchor = sub(top, 48., 2., 128., 36.);
         {
-            let b = rect(r - (5 - n) as f32 * 43., top.top(), 40., 40.);
-            let clicked = ui.add_enabled(enabled, |ui| icon(ui, n, b, i, s, on));
-            if clicked {
-                match n {
-                    0 => {
-                        self.extra.canvas = false;
-                        self.show_mode(0, ui.ctx.time);
-                        scroll_to(ui, "now", vec2(0., 0.));
-                    }
-                    1 => {
-                        self.extra.canvas = true;
-                        self.show_mode(0, ui.ctx.time);
-                        scroll_to(ui, "now", vec2(0., 0.));
-                    }
-                    2 => {
-                        self.show_mode(0, ui.ctx.time);
-                        self.v.stage.jump = true;
-                    }
-                    3 => self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ui.ctx.time),
-                    4 => self.popup(ui.ctx, Menu::track(song.clone(), None)),
-                    _ => self.v.fullscreen ^= true,
-                }
-            }
-        }
-        let a = sub(area, 18., 60., area.width() - 36., area.height() - 76.);
-        let mode = self.v.stage.mode;
-        let m = if self.extra.reduce {
-            1.
-        } else {
-            phase(ui.ctx.time, self.v.stage.mode_since, 0.38)
-        };
-        let f = if self.v.stage.old.is_none() || self.extra.reduce {
-            1.
-        } else {
-            phase(ui.ctx.time, self.v.stage.since, 0.48)
-        };
-        if f < 1. || m < 1. {
-            ui.ctx.request_repaint()
-        }
-        if std::mem::take(&mut self.v.stage.reset) {
-            set_scroll_offset(ui, "now", vec2(0., 0.));
-        }
-        let spacer = a.height() + 10.;
-        let jump_y = (spacer - a.height() * 0.52).max(0.);
-        if std::mem::take(&mut self.v.stage.jump) {
-            scroll_to(ui, "now", vec2(0., jump_y));
-        }
-        let target = scroll_offset(ui, "now").y;
-        let scroll = ui
-            .ctx
-            .animate(ui.make_id("now-scroll"), target, Tuning::new(0.17, 1.0));
-        let progress = (scroll / (a.height() * 0.92).max(1.)).clamp(0., 1.);
-        let eased = progress * progress * (3. - 2. * progress);
-        let art_scale = 1. - 0.20 * eased;
-        let art_alpha = 1. - 0.58 * eased;
-        let art_shift = scroll * 0.78;
-        let dx = self.v.stage.sign * a.width() * 0.72;
-        ui.clip = aperture.intersect(a.scale_from_center(0.85 + m * 0.15, 0.66 + m * 0.34));
-        if mode == 1 {
-            if f < 1. {
-                if let Some((old, pos)) = self.v.stage.old.clone() {
-                    ui.opacity = t * (1. - f);
-                    let b = a.translate(vec2(-dx * f, 0.));
-                    self.verse(ui, b, &old, pos, true, true);
-                }
-            }
-            ui.opacity = t * m * f;
-            let a = a.translate(vec2(dx * (1. - f), 0.));
-            self.verse(ui, a, song, audio.position_ms, true, false);
-        } else {
-            // Let the shadow dissipate outside the scrolling content, without
-            // extending the scroll hit area or drawing over the toolbar.
-            let content_clip = ui.clip;
-            let content_mask = ui.mask;
-            let bounds = aperture.intersect(content_clip.expand2(vec2(0., 16. * m)));
-            ui.clip = bounds;
-            let feather = rust_glass::paint::Feather {
-                top: 28.,
-                bottom: 28.,
-                ..Default::default()
+            let id = Id::new("stage");
+            let layer = ctx.layer(id, Order::Window);
+            let mut ui = Ui::new(ctx, layer, id, area);
+            let ui = &mut ui;
+            let aperture = area.scale_from_center(t.sqrt(), t);
+            ui.clip = aperture;
+            ui.opacity = t;
+            ui.interact(id.with("shield"), area, Sense::Hover);
+            let accent = accent_color();
+            let stage_cinematic = self.v.stage.mode == 2
+                && self.extra.stage_style.preset == blackhole_stage::StagePreset::Cinematic;
+            let glow = if (self.extra.canvas && self.v.stage.mode == 0 || stage_cinematic)
+                && !self.extra.reduce
+                && !self.extra.plain
+            {
+                self.movie.light()
+            } else {
+                None
             };
-            ui.mask = ui.painter().add_mask(bounds, 0., false, feather);
-            let art_w = (a.height() - 43.).min(a.width() * 0.87).max(85.);
-            if f < 1. && self.v.stage.old.is_some() {
-                if f < 0.5 {
-                    if let Some((old, _)) = self.v.stage.old.clone() {
-                        let p = (f / 0.5).clamp(0., 1.);
-                        let ang = p * std::f32::consts::FRAC_PI_2;
+            if self.v.stage.mode == 2 {
+                let lyric_t = if self.extra.reduce {
+                    if self.extra.stage_style.layout == blackhole_stage::StageLayout::LyricFocus {
+                        1.
+                    } else {
+                        0.
+                    }
+                } else {
+                    ui.ctx
+                        .animate_bool(
+                            Id::new("bh-lyric-bg"),
+                            self.extra.stage_style.layout
+                                == blackhole_stage::StageLayout::LyricFocus,
+                            Tuning::SMOOTH,
+                        )
+                        .clamp(0., 1.)
+                };
+                blackhole_stage::paint_stage_backdrop(
+                    ui,
+                    aperture,
+                    self.extra.plain,
+                    &self.extra.theme,
+                    accent,
+                    glow,
+                    lyric_t,
+                );
+            } else {
+                let (left, right) = glow
+                    .map(|(l, r)| (l.fade(0.32), r.fade(0.28)))
+                    .unwrap_or((Color::black(0.03), Color::black(0.15)));
+                let lyrics_dim = ui
+                    .ctx
+                    .animate_bool(
+                        id.with("lyrics-dim"),
+                        self.v.stage.mode == 1,
+                        Tuning::SMOOTH,
+                    )
+                    .clamp(0., 1.);
+                let mut p = ui.painter();
+                p.gradient(
+                    aperture,
+                    32.,
+                    left.lerp(Color::black(0.38), lyrics_dim),
+                    right.lerp(Color::black(0.42), lyrics_dim),
+                    vec2(1., 0.26),
+                );
+                p.stroke(aperture, 32., 1., Color::white(0.14));
+            }
+            if icon(
+                ui,
+                "down",
+                sub(top, 0., 0., 40., 40.),
+                Icon::ChevronDown,
+                tr("Back to library"),
+                false,
+            ) {
+                self.v.expanded = false;
+                self.v.fullscreen = false;
+                self.v.stage.style_open = false;
+            }
+            let r = top.right() - 40.;
+            let Some(song) = &audio.now_playing else {
+                empty(
+                    ui,
+                    Icon::Music,
+                    tr("Choose a song"),
+                    tr("Press Space for Liked Songs."),
+                );
+                return;
+            };
+            let tabs_w = 216.;
+            let tabs_r = Rect::from_center_size(
+                vec2(top.center().x, top.top() + 20.),
+                vec2(tabs_w, 36.),
+            );
+            if let Some(next_mode) =
+                blackhole_stage::draw_mode_tabs(ui, tabs_r, self.v.stage.mode, accent)
+            {
+                if next_mode == 2 {
+                    self.extra.stage_style.enabled = true;
+                    self.save();
+                }
+                self.show_mode(next_mode, ui.ctx.time);
+            }
+            if self.v.stage.mode == 2 {
+                if blackhole_stage::draw_style_trigger(
+                    ui,
+                    style_anchor,
+                    self.v.stage.style_open,
+                    accent,
+                ) {
+                    self.v.stage.style_open ^= true;
+                }
+                let is_lyric_focus =
+                    self.extra.stage_style.layout == blackhole_stage::StageLayout::LyricFocus;
+                for (n, (i, s, on)) in [
+                    (
+                        Icon::Mic,
+                        if is_lyric_focus {
+                            tr("Standard")
+                        } else {
+                            tr("Lyric Focus")
+                        },
+                        is_lyric_focus,
+                    ),
+                    (Icon::Ellipsis, tr("Track options"), false),
+                    (Icon::Expand, tr("Full screen  ·  F11"), self.v.fullscreen),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let b = rect(r - (2 - n) as f32 * 43., top.top(), 40., 40.);
+                    if icon(ui, ("bh-top", n), b, i, s, on) {
+                        match n {
+                            0 => {
+                                self.extra.stage_style.layout = if is_lyric_focus {
+                                    blackhole_stage::StageLayout::Standard
+                                } else {
+                                    blackhole_stage::StageLayout::LyricFocus
+                                };
+                                self.save();
+                            }
+                            1 => self.popup(ui.ctx, Menu::track(song.clone(), None)),
+                            _ => self.v.fullscreen ^= true,
+                        }
+                    }
+                }
+            } else {
+                let last_scroll = scroll_offset(ui, "now").y;
+                let scrolled = last_scroll > 24.;
+                let canvas_ready =
+                    self.movie.available == Some(true) && self.movie.uri == song.uri;
+                let label_w = (tabs_r.left() - (top.left() + 52.) - 12.).max(0.);
+                if label_w >= 40. {
+                    let label = sub(top, 52., 0., label_w, 40.);
+                    text(
+                        ui,
+                        label,
+                        &audio.context_label,
+                        15.5,
+                        Weight::Semibold,
+                        WHITE,
+                    );
+                    if hit(ui, "ctx", label, tr("Open context")).0.clicked()
+                        && !audio.context_uri.is_empty()
+                    {
+                        self.open(ui.ctx, &audio.context_uri)
+                    }
+                }
+                for (n, (i, s, on, enabled)) in [
+                    (
+                        Icon::Music,
+                        tr("Artwork"),
+                        self.v.stage.mode == 0
+                            && (!self.extra.canvas || !canvas_ready)
+                            && !scrolled,
+                        true,
+                    ),
+                    (
+                        Icon::Photo,
+                        tr("Canvas"),
+                        self.extra.canvas && self.v.stage.mode == 0 && canvas_ready && !scrolled,
+                        canvas_ready,
+                    ),
+                    (
+                        Icon::User,
+                        tr("Artist & credits"),
+                        self.v.stage.mode == 0 && scrolled,
+                        true,
+                    ),
+                    (Icon::Ellipsis, tr("Track options"), false, true),
+                    (
+                        Icon::Expand,
+                        tr("Full screen  ·  F11"),
+                        self.v.fullscreen,
+                        true,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let b = rect(r - (4 - n) as f32 * 43., top.top(), 40., 40.);
+                    let clicked = ui.add_enabled(enabled, |ui| icon(ui, n, b, i, s, on));
+                    if clicked {
+                        match n {
+                            0 => {
+                                self.extra.canvas = false;
+                                self.show_mode(0, ui.ctx.time);
+                                scroll_to(ui, "now", vec2(0., 0.));
+                            }
+                            1 => {
+                                self.extra.canvas = true;
+                                self.show_mode(0, ui.ctx.time);
+                                scroll_to(ui, "now", vec2(0., 0.));
+                            }
+                            2 => {
+                                self.show_mode(0, ui.ctx.time);
+                                self.v.stage.jump = true;
+                            }
+                            3 => self.popup(ui.ctx, Menu::track(song.clone(), None)),
+                            _ => self.v.fullscreen ^= true,
+                        }
+                    }
+                }
+            }
+            let a = sub(area, 18., 60., area.width() - 36., area.height() - 76.);
+            let mode = self.v.stage.mode;
+            let m = if self.extra.reduce {
+                1.
+            } else {
+                phase(ui.ctx.time, self.v.stage.mode_since, 0.38)
+            };
+            let f = if self.v.stage.old.is_none() || self.extra.reduce {
+                1.
+            } else {
+                phase(ui.ctx.time, self.v.stage.since, 0.48)
+            };
+            if f < 1. || m < 1. {
+                ui.ctx.request_repaint()
+            }
+            if std::mem::take(&mut self.v.stage.reset) {
+                set_scroll_offset(ui, "now", vec2(0., 0.));
+            }
+            let spacer = a.height() + 10.;
+            let jump_y = (spacer - a.height() * 0.52).max(0.);
+            if std::mem::take(&mut self.v.stage.jump) {
+                scroll_to(ui, "now", vec2(0., jump_y));
+            }
+            let target = scroll_offset(ui, "now").y;
+            let scroll = ui
+                .ctx
+                .animate(ui.make_id("now-scroll"), target, Tuning::new(0.17, 1.0));
+            let progress = (scroll / (a.height() * 0.92).max(1.)).clamp(0., 1.);
+            let eased = progress * progress * (3. - 2. * progress);
+            let art_scale = 1. - 0.20 * eased;
+            let art_alpha = 1. - 0.58 * eased;
+            let art_shift = scroll * 0.78;
+            let dx = self.v.stage.sign * a.width() * 0.72;
+            ui.clip =
+                aperture.intersect(a.scale_from_center(0.85 + m * 0.15, 0.66 + m * 0.34));
+            if mode == 2 {
+                self.blackhole_stage(ui, a, song, &audio, t, m, f);
+            } else if mode == 1 {
+                if f < 1. {
+                    if let Some((old, pos)) = self.v.stage.old.clone() {
+                        ui.opacity = t * (1. - f);
+                        let b = a.translate(vec2(-dx * f, 0.));
+                        self.verse(ui, b, &old, pos, true, true);
+                    }
+                }
+                ui.opacity = t * m * f;
+                let a = a.translate(vec2(dx * (1. - f), 0.));
+                let pos = self.smooth_position_ms(ui.ctx.time);
+                self.verse(ui, a, song, pos, true, false);
+            } else {
+                // Let the shadow dissipate outside the scrolling content, without
+                // extending the scroll hit area or drawing over the toolbar.
+                let content_clip = ui.clip;
+                let content_mask = ui.mask;
+                let bounds = aperture.intersect(content_clip.expand2(vec2(0., 16. * m)));
+                ui.clip = bounds;
+                let feather = rust_glass::paint::Feather {
+                    top: 28.,
+                    bottom: 28.,
+                    ..Default::default()
+                };
+                ui.mask = ui.painter().add_mask(bounds, 0., false, feather);
+                let art_w = (a.height() - 43.).min(a.width() * 0.87).max(85.);
+                if f < 1. && self.v.stage.old.is_some() {
+                    if f < 0.5 {
+                        if let Some((old, _)) = self.v.stage.old.clone() {
+                            let p = (f / 0.5).clamp(0., 1.);
+                            let ang = p * std::f32::consts::FRAC_PI_2;
+                            let fx = ArtFx {
+                                shift_x: -self.v.stage.sign * art_w * 0.10 * ang.sin(),
+                                sx: ang.cos().max(0.02),
+                                sy: 1. - 0.05 * ang.sin(),
+                                shade: ang.sin() * 0.42,
+                            };
+                            ui.opacity = t * m;
+                            self.artwork(
+                                ui, a, &old, true, art_scale, art_shift, art_alpha, false, fx,
+                            );
+                        }
+                    } else {
+                        let q = ((f - 0.5) / 0.5).clamp(0., 1.);
+                        let ang = (1. - q) * std::f32::consts::FRAC_PI_2;
                         let fx = ArtFx {
-                            shift_x: -self.v.stage.sign * art_w * 0.10 * ang.sin(),
+                            shift_x: self.v.stage.sign * art_w * 0.10 * ang.sin(),
                             sx: ang.cos().max(0.02),
                             sy: 1. - 0.05 * ang.sin(),
-                            shade: ang.sin() * 0.42,
+                            shade: ang.sin() * 0.36,
                         };
                         ui.opacity = t * m;
                         self.artwork(
-                            ui, a, &old, true, art_scale, art_shift, art_alpha, false, fx,
+                            ui,
+                            a,
+                            song,
+                            false,
+                            (0.94 + 0.06 * q) * art_scale,
+                            art_shift,
+                            art_alpha,
+                            false,
+                            fx,
                         );
                     }
                 } else {
-                    let q = ((f - 0.5) / 0.5).clamp(0., 1.);
-                    let ang = (1. - q) * std::f32::consts::FRAC_PI_2;
-                    let fx = ArtFx {
-                        shift_x: self.v.stage.sign * art_w * 0.10 * ang.sin(),
-                        sx: ang.cos().max(0.02),
-                        sy: 1. - 0.05 * ang.sin(),
-                        shade: ang.sin() * 0.36,
-                    };
                     ui.opacity = t * m;
                     self.artwork(
                         ui,
                         a,
                         song,
                         false,
-                        (0.94 + 0.06 * q) * art_scale,
+                        (0.93 + 0.07 * f) * art_scale,
                         art_shift,
                         art_alpha,
-                        false,
-                        fx,
+                        scroll < 12. && f >= 0.98 && m >= 0.98,
+                        ArtFx::default(),
                     );
                 }
-            } else {
-                ui.opacity = t * m;
-                self.artwork(
-                    ui,
-                    a,
-                    song,
-                    false,
-                    (0.93 + 0.07 * f) * art_scale,
-                    art_shift,
-                    art_alpha,
-                    scroll < 12. && f >= 0.98 && m >= 0.98,
-                    ArtFx::default(),
-                );
+                ui.clip = content_clip;
+                ui.mask = content_mask;
+                ui.opacity = t * m * (0.35 + 0.65 * f);
+                let ad = a.translate(vec2(dx * 0.32 * (1. - f), 0.));
+                self.details(ui, ad, song, spacer);
             }
-            ui.clip = content_clip;
-            ui.mask = content_mask;
-            ui.opacity = t * m * (0.35 + 0.65 * f);
-            let ad = a.translate(vec2(dx * 0.32 * (1. - f), 0.));
-            self.details(ui, ad, song, spacer);
         }
+        self.blackhole_style_popover(ctx, style_anchor, area);
     }
     fn artwork(
         &mut self,

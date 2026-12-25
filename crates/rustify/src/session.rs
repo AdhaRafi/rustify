@@ -255,6 +255,9 @@ impl Desk {
             v: View::default(),
         };
         d.v.connect = d.connect.snapshot();
+        if !d.extra.stage_style.enabled {
+            d.v.stage.mode = 0;
+        }
         if language_first || discord_migrated || new_id || search_history_migrated {
             d.save();
         }
@@ -1314,6 +1317,14 @@ impl Desk {
             )
         }
     }
+    pub fn smooth_position_ms(&self, now: f64) -> u64 {
+        let base = self.audio.position_ms;
+        if !self.audio.is_playing() {
+            return base;
+        }
+        let dt = ((now - self.v.pos_synced_at).clamp(0.0, 0.25) * 1000.0) as u64;
+        base.saturating_add(dt).min(self.audio.duration_ms.max(base))
+    }
     pub fn tick(&mut self, ctx: &mut Context) {
         self.tick_mode(ctx, false);
     }
@@ -1323,6 +1334,8 @@ impl Desk {
     fn tick_mode(&mut self, ctx: &mut Context, mini_mode: bool) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
+        let first_tick = *self.v.first_tick_at.get_or_insert(ctx.time);
+        let mut gentle_trim_trigger = false;
         if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
             self.v.loading_since = Some(ctx.time);
         }
@@ -1342,6 +1355,22 @@ impl Desk {
         };
         self.track_transition(ctx, &display);
         self.audio = display;
+        let cur_uri = self
+            .audio
+            .now_playing
+            .as_ref()
+            .map(|t| t.uri.as_str())
+            .unwrap_or_default();
+        if self.v.pos_synced_ms != self.audio.position_ms
+            || self.v.pos_synced_uri != cur_uri
+            || !self.audio.is_playing()
+        {
+            self.v.pos_synced_ms = self.audio.position_ms;
+            self.v.pos_synced_at = ctx.time;
+            if self.v.pos_synced_uri != cur_uri {
+                self.v.pos_synced_uri = cur_uri.to_owned();
+            }
+        }
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -1432,11 +1461,13 @@ impl Desk {
                                     self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
                                 }
                             }
-                            if self.pages.len() > 48 {
+                            if self.pages.len() > 10 {
+                                let before = self.pages.len();
                                 self.pages.retain(|k, _| {
                                     *k == self.route
                                         || *k == Route::Profile
-                                        || matches!(k, Route::Home(_) | Route::Library(_))
+                                        || matches!(k, Route::Home(f) if f.is_empty())
+                                        || matches!(k, Route::Library(_))
                                         || k.uri() == LIKED
                                         || (matches!(k, Route::Search(_))
                                             && (self.v.past.contains(k)
@@ -1444,6 +1475,9 @@ impl Desk {
                                         || Some(k) == self.v.restore.as_ref()
                                         || Some(k) == self.v.pending_play.as_ref()
                                 });
+                                if self.pages.len() < before {
+                                    gentle_trim_trigger = true;
+                                }
                             }
                             if self.v.edit_when_ready.as_deref() == Some(r.uri()) && self.route == r
                             {
@@ -1476,25 +1510,7 @@ impl Desk {
                                 }
                                 self.v.loading_since = None;
                             }
-                            let facets = if let Page::Home(h) = p.as_ref() {
-                                h.chips
-                                    .iter()
-                                    .filter(|c| !c.id.is_empty())
-                                    .map(|c| Route::Home(c.id.clone()))
-                                    .collect::<Vec<_>>()
-                            } else {
-                                Vec::new()
-                            };
                             self.pages.insert(r, p);
-                            for facet in facets {
-                                if facet != self.route
-                                    && !self.pages.contains_key(&facet)
-                                    && !self.loading.contains_key(&facet)
-                                    && !self.errors.contains_key(&facet)
-                                {
-                                    self.reload(facet);
-                                }
-                            }
                         }
                         Err(e) => {
                             if self.pages.contains_key(&r) {
@@ -1626,7 +1642,7 @@ impl Desk {
                             self.v.connect_skipped.insert(uri);
                         }
                     }
-                    if self.v.remote_tracks.len() > 400 {
+                    if self.v.remote_tracks.len() > 150 {
                         self.v.remote_tracks.clear();
                     }
                 }
@@ -1655,6 +1671,58 @@ impl Desk {
             self.save();
             self.v.saved_at = ctx.time
         }
+        // Throttled Windows heap compact & working-set trim:
+        // (a) ~3.5s after a new track starts playing (reclaims transient decode/PlayPlay spikes),
+        // (c) at first_tick_at + 4.0s and first_tick_at + 10.0s (anchored to Desk's first visible
+        //     tick so GPU init duration cannot make startup trims fire before Home/Library/art load),
+        // (d) gentle throttled trim (at most once every 30s) when art/pages evict or a track
+        //     finishes loading.
+        if self.art.take_evicted() {
+            gentle_trim_trigger = true;
+        }
+        if self.v.was_audio_loading && !self.audio.audio_loading {
+            gentle_trim_trigger = true;
+        }
+        self.v.was_audio_loading = self.audio.audio_loading;
+        if self.audio.is_playing() {
+            let play_uri = self
+                .audio
+                .now_playing
+                .as_ref()
+                .map(|t| t.uri.as_str())
+                .unwrap_or_default();
+            if !play_uri.is_empty() && play_uri != self.v.trim_track_uri {
+                self.v.trim_track_uri = play_uri.to_owned();
+                self.v.trim_at = Some(ctx.time + 3.5);
+            }
+        }
+        let elapsed_since_first = ctx.time - first_tick;
+        if self.v.startup_trim_stage == 0 && elapsed_since_first >= 4.0 {
+            self.v.startup_trim_stage = 1;
+            self.v.trim_at = Some(self.v.trim_at.map_or(ctx.time, |t| t.min(ctx.time)));
+        } else if self.v.startup_trim_stage == 1 && elapsed_since_first >= 10.0 {
+            self.v.startup_trim_stage = 2;
+            self.v.trim_at = Some(self.v.trim_at.map_or(ctx.time, |t| t.min(ctx.time)));
+        }
+        if gentle_trim_trigger
+            && self.v.startup_trim_stage >= 2
+            && (self.v.last_gentle_trim_at == 0.0 || ctx.time - self.v.last_gentle_trim_at >= 30.0)
+        {
+            self.v.last_gentle_trim_at = ctx.time;
+            let at = ctx.time + 1.0;
+            self.v.trim_at = Some(self.v.trim_at.map_or(at, |t| t.min(at)));
+        }
+        if let Some(at) = self.v.trim_at {
+            if ctx.time >= at {
+                self.v.trim_at = None;
+                if !cfg!(test)
+                    && (self.v.last_trim_at == 0.0 || ctx.time - self.v.last_trim_at >= 2.0)
+                {
+                    self.v.last_trim_at = ctx.time;
+                    native::trim_working_set();
+                }
+            }
+        }
         let busy = self.movie.busy()
             || self.dj.busy()
             || !self.loading.is_empty()
@@ -1664,16 +1732,35 @@ impl Desk {
             || self.v.pending_play.is_some()
             || self.v.history_loading
             || self.audio.audio_loading;
+        let lyrics_active = self.audio.is_playing()
+            && (self.v.pane == Pane::Lyrics
+                || (self.v.expanded
+                    && (self.v.stage.mode == 1
+                        || (self.v.stage.mode == 2
+                            && self.extra.stage_style.layout
+                                == blackhole_stage::StageLayout::LyricFocus))));
         if !mini_mode {
-            let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
+            let mut delay = if !ctx.input.keys.is_empty() || ctx.input.released {
                 20
             } else if busy {
-                35
-            } else if self.audio.is_playing() {
+                100
+            } else if lyrics_active {
                 125
+            } else if self.audio.is_playing() {
+                500
             } else {
-                420
+                2000
             };
+            if let Some(at) = self.v.trim_at {
+                let rem = ((at - ctx.time).max(0.05) * 1000.0) as u64;
+                delay = delay.min(rem);
+            } else if self.v.startup_trim_stage == 0 {
+                let rem = ((4.05 - elapsed_since_first).max(0.05) * 1000.0) as u64;
+                delay = delay.min(rem);
+            } else if self.v.startup_trim_stage == 1 {
+                let rem = ((10.05 - elapsed_since_first).max(0.05) * 1000.0) as u64;
+                delay = delay.min(rem);
+            }
             ctx.request_repaint_after(Duration::from_millis(delay));
         }
     }
@@ -1696,11 +1783,15 @@ impl Desk {
         let panel = (self.v.pane == Pane::Details || self.v.expanded)
             && !ctx.software_renderer()
             && !uri.is_empty();
+        let stage_canvas = self.v.expanded
+            && self.v.stage.mode == 2
+            && self.extra.stage_style.preset == blackhole_stage::StagePreset::Cinematic;
+        let allow_canvas = self.extra.canvas || stage_canvas;
         // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
         // depend on the first request completing. Failures are retried instead of cached as
         // "unavailable", which used to last until the next track change.
         if can_canvas
-            && self.extra.canvas
+            && allow_canvas
             && self.movie.available.is_none()
             && self.movie.meta_task.is_none()
             && self.movie.meta_due(ctx.time)
@@ -1708,10 +1799,14 @@ impl Desk {
             let token = self.movie.next_token();
             self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned(), token));
         }
-        let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
-        if !visible || !self.extra.canvas {
+        let visible = panel
+            && ((self.v.pane == Pane::Details || self.v.stage.mode == 0) && self.extra.canvas
+                || stage_canvas);
+        if !visible {
             // Let the closing animation finish and avoid decoding again on a quick reopen.
-            if !self.extra.canvas || ctx.time - self.movie.last_visible > 1. {
+            if (!allow_canvas && self.movie.last_visible == 0.)
+                || ctx.time - self.movie.last_visible > 1.
+            {
                 self.movie.release_video(ctx);
             }
             return;

@@ -14,10 +14,32 @@ use cosmic_text::{
 use crate::geometry::{Vec2, vec2};
 use crate::icon::Icon;
 
-pub(crate) const ATLAS_SIZE: u32 = 2048;
+pub(crate) const ATLAS_SIZE: u32 = 1024;
 /// The glyph atlas grows to this size before it is ever cleared.
 pub(crate) const MAX_ATLAS_SIZE: u32 = 4096;
-pub(crate) const SPRITE_ATLAS_SIZE: u32 = 1024;
+/// Initial size of the color sprite atlas once the first color glyph is drawn.
+pub(crate) const INITIAL_SPRITE_ATLAS_SIZE: u32 = 512;
+/// Maximum size of the color sprite atlas before it is cleared.
+pub(crate) const MAX_SPRITE_ATLAS_SIZE: u32 = 1024;
+
+#[cfg(windows)]
+const CORE_WINDOWS_FONTS: &[&str] = &[
+    "segoeui.ttf",
+    "segoeuib.ttf",
+    "segoeuil.ttf",
+    "seguisb.ttf",
+    "segoeuii.ttf",
+    "segoeuiz.ttf",
+    "SegUIVar.ttf",
+    "seguisym.ttf",
+    "seguiemj.ttf",
+    "consola.ttf",
+    "consolab.ttf",
+    "CascadiaMono.ttf",
+    "arial.ttf",
+    "arialbd.ttf",
+    "tahoma.ttf",
+];
 
 /// Font weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -242,6 +264,10 @@ pub struct TextEngine {
     ppp: f32,
     /// Width and height of the glyph atlas in pixels.
     pub(crate) atlas_size: u32,
+    /// Width and height of the color sprite atlas in pixels (0 until first color glyph).
+    pub(crate) sprite_atlas_size: u32,
+    /// Whether the full system font directory has been scanned.
+    system_fonts_loaded: bool,
     /// The atlases were emptied since the renderer last uploaded, so what it
     /// shows from the last frame is no longer valid.
     pub(crate) atlas_reset: bool,
@@ -258,7 +284,31 @@ impl TextEngine {
     /// Loads the system fonts and picks the interface font of the platform.
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
-        db.load_system_fonts();
+        let system_fonts_loaded;
+        #[cfg(windows)]
+        {
+            let root = std::env::var_os("SYSTEMROOT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+            let fonts_dir = root.join("Fonts");
+            for file in CORE_WINDOWS_FONTS {
+                let path = fonts_dir.join(file);
+                if path.is_file() {
+                    let _ = db.load_font_file(&path);
+                }
+            }
+            if db.is_empty() {
+                db.load_system_fonts();
+                system_fonts_loaded = true;
+            } else {
+                system_fonts_loaded = false;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            db.load_system_fonts();
+            system_fonts_loaded = true;
+        }
         let has =
             |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
         let pick =
@@ -284,6 +334,11 @@ impl TextEngine {
             &["SF Mono", "Cascadia Mono", "Consolas", "JetBrains Mono", "Menlo", "DejaVu Sans Mono"],
         )
         .unwrap_or_else(|| "monospace".into());
+        #[cfg(windows)]
+        if !system_fonts_loaded {
+            db.set_sans_serif_family(sans.clone());
+            db.set_monospace_family(mono.clone());
+        }
         let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
         let buffer = Buffer::new(&mut fonts, Metrics::new(16.0, 20.0));
         Self {
@@ -293,16 +348,18 @@ impl TextEngine {
             layouts: HashMap::new(),
             atlas: HashMap::new(),
             shelf: Shelf::new(ATLAS_SIZE),
-            sprite_shelf: Shelf::new(SPRITE_ATLAS_SIZE),
+            sprite_shelf: Shelf::new(0),
             uploads: Vec::new(),
             sans,
             mono,
             frame: 0,
             full: false,
             ppp: 1.0,
-            retention: 30.0,
+            retention: 10.0,
             time: 0.0,
             atlas_size: ATLAS_SIZE,
+            sprite_atlas_size: 0,
+            system_fonts_loaded,
             atlas_reset: false,
             grown: false,
         }
@@ -316,7 +373,7 @@ impl TextEngine {
 
     /// Keeps layouts that are not drawn for at least `keep`. A layout is
     /// dropped only when both this time and 240 frames have passed since it
-    /// was last used. The default is 30 seconds.
+    /// was last used. The default is 10 seconds.
     pub fn set_retention(&mut self, keep: std::time::Duration) {
         self.retention = keep.as_secs_f64();
     }
@@ -340,7 +397,7 @@ impl TextEngine {
             self.full = false;
             self.atlas.clear();
             self.shelf = Shelf::new(self.atlas_size);
-            self.sprite_shelf = Shelf::new(SPRITE_ATLAS_SIZE);
+            self.sprite_shelf = Shelf::new(self.sprite_atlas_size);
             self.uploads.clear();
             self.atlas_reset = true;
         }
@@ -348,7 +405,7 @@ impl TextEngine {
             let (f, now, keep) = (self.frame, self.time, self.retention);
             // A budget keeps text that changes all the time, such as a clock,
             // from filling memory while the time limit has not passed.
-            let keep = if self.layouts.len() > 20_000 { 0.0 } else { keep };
+            let keep = if self.layouts.len() > 2_000 { 0.0 } else { keep };
             self.layouts.retain(|_, v| f - v.1 < 240 || now - v.2 < keep);
         }
     }
@@ -398,6 +455,39 @@ impl TextEngine {
                 line_start.push(i + 1);
             }
         }
+        // On Windows we start with core UI/mono/symbol/emoji fonts only. If a
+        // visible non-ASCII cluster has no glyph in those faces (e.g. CJK or
+        // regional scripts), load the remaining system fonts lazily once.
+        if !self.system_fonts_loaded && !text.is_ascii() {
+            let missing = self.buffer.layout_runs().any(|run| {
+                let base = line_start.get(run.line_i).copied().unwrap_or(0);
+                run.glyphs.iter().any(|g| {
+                    g.glyph_id == 0
+                        && text.get(base + g.start..base + g.end).is_some_and(|s| {
+                            s.chars().any(|c| {
+                                !c.is_ascii()
+                                    && !c.is_control()
+                                    && !c.is_whitespace()
+                                    && !matches!(
+                                        c,
+                                        '\u{200B}'..='\u{200F}'
+                                            | '\u{2060}'..='\u{206F}'
+                                            | '\u{FE00}'..='\u{FE0F}'
+                                            | '\u{FEFF}'
+                                    )
+                            })
+                        })
+                })
+            });
+            if missing {
+                self.system_fonts_loaded = true;
+                self.fonts.db_mut().load_system_fonts();
+                self.layouts.clear();
+                self.buffer.set_text(text, &attrs, Shaping::Advanced, align);
+                self.buffer.shape_until_scroll(&mut self.fonts, false);
+            }
+        }
+        let b = &self.buffer;
         let mut glyphs = Vec::new();
         let mut lines: Vec<Line> = Vec::new();
         let mut width = 0f32;
@@ -493,11 +583,14 @@ impl TextEngine {
 
     fn insert(&mut self, color: bool, w: u32, h: u32, data: &[u8], offset: Vec2) -> Option<AtlasEntry> {
         let mut place = if color { self.sprite_shelf.allocate(w, h) } else { self.shelf.allocate(w, h) };
-        if place.is_none() && !color && self.atlas_size < MAX_ATLAS_SIZE {
+        if place.is_none() && color && self.sprite_atlas_size < MAX_SPRITE_ATLAS_SIZE {
+            self.grow_sprite_atlas(w, h);
+            place = self.sprite_shelf.allocate(w, h);
+        } else if place.is_none() && !color && self.atlas_size < MAX_ATLAS_SIZE {
             self.grow_atlas();
             place = self.shelf.allocate(w, h);
         }
-        let size = if color { SPRITE_ATLAS_SIZE } else { self.atlas_size } as f32;
+        let size = if color { self.sprite_atlas_size } else { self.atlas_size } as f32;
         let Some((x, y)) = place else {
             self.full = true;
             return None;
@@ -521,6 +614,24 @@ impl TextEngine {
             size: vec2(w as f32, h as f32),
             color,
         })
+    }
+
+    /// Lazily allocates or doubles the color sprite atlas.
+    fn grow_sprite_atlas(&mut self, w: u32, h: u32) {
+        if self.sprite_atlas_size == 0 {
+            let needed = (w.max(h) + 2).next_power_of_two();
+            self.sprite_atlas_size = INITIAL_SPRITE_ATLAS_SIZE.max(needed).min(MAX_SPRITE_ATLAS_SIZE);
+            self.sprite_shelf = Shelf::new(self.sprite_atlas_size);
+            return;
+        }
+        self.grown = true;
+        self.sprite_atlas_size = (self.sprite_atlas_size * 2).min(MAX_SPRITE_ATLAS_SIZE);
+        self.sprite_shelf.size = self.sprite_atlas_size;
+        for e in self.atlas.values_mut().flatten() {
+            if e.color {
+                e.uv = e.uv.map(|v| v * 0.5);
+            }
+        }
     }
 
     /// Doubles the glyph atlas instead of emptying it. Glyphs keep their

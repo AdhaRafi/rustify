@@ -1151,8 +1151,8 @@ impl Link {
                 handle_request(req, &worker, &worker_view).await;
             }
         });
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let tick = tokio::time::sleep(Duration::from_millis(500));
+        tokio::pin!(tick);
         let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_check = Instant::now();
@@ -1173,7 +1173,15 @@ impl Link {
                     let _ = wire_tx.send(req);
                     continue;
                 }
-                _ = tick.tick() => {
+                _ = &mut tick => {
+                    let next_delay = |s: &state::Publisher| {
+                        if s.request.is_active && !s.request.device.player_state.is_paused {
+                            Duration::from_millis(500)
+                        } else {
+                            Duration::from_millis(1000)
+                        }
+                    };
+                    tick.as_mut().reset(tokio::time::Instant::now() + next_delay(state));
                     if ping.is_some_and(|p| p.elapsed() > Duration::from_secs(10)) {
                         return Err("Dealer heartbeat timed out");
                     }
@@ -1242,6 +1250,7 @@ impl Link {
                             }
                         }
                     }
+                    tick.as_mut().reset(tokio::time::Instant::now() + next_delay(state));
                     continue;
                 }
                 r = receive(&mut self.socket) => r?,

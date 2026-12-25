@@ -931,7 +931,7 @@ struct Engine {
     transfer_sync: Option<(Instant, u64, String)>,
     stop_requested: bool,
     prefetching: Arc<Mutex<HashSet<String>>>,
-    prefetch_tx: Sender<PrefetchJob>,
+    prefetch_tx: tokio::sync::mpsc::UnboundedSender<PrefetchJob>,
     autoplay: Option<AutoplayJob>,
     autoplay_suppress: Option<(String, String)>,
     eq: Arc<EqShared>,
@@ -955,37 +955,36 @@ impl Engine {
             auto_advance: true,
             ..Default::default()
         };
-        let (prefetch_tx, prefetch_rx) = mpsc::channel::<PrefetchJob>();
+        let (prefetch_tx, mut prefetch_rx) = tokio::sync::mpsc::unbounded_channel::<PrefetchJob>();
         let prefetch_session = session.clone();
         std::thread::spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
             else {
                 return;
             };
-            let _guard = rt.enter();
-            let sp = SpClient::new(ApiClient::from_session(&prefetch_session));
-            let permits = Arc::new(tokio::sync::Semaphore::new(2));
-            let handle = rt.handle().clone();
-            while let Ok(job) = prefetch_rx.recv() {
-                let sp = sp.clone();
-                let permits = permits.clone();
-                handle.spawn(async move {
-                    let Ok(permit) = permits.acquire_owned().await else {
-                        return;
-                    };
-                    let resolved = resolve_track_uri(&sp, &job.uri).await;
-                    if job.cache.open(&resolved).is_none() {
-                        let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
-                    }
-                    drop(permit);
-                    if let Ok(mut guard) = job.prefetching.lock() {
-                        guard.remove(&job.uri);
-                    }
-                });
-            }
+            rt.block_on(async move {
+                let sp = SpClient::new(ApiClient::from_session(&prefetch_session));
+                let permits = Arc::new(tokio::sync::Semaphore::new(2));
+                while let Some(job) = prefetch_rx.recv().await {
+                    let sp = sp.clone();
+                    let permits = permits.clone();
+                    tokio::spawn(async move {
+                        let Ok(permit) = permits.acquire_owned().await else {
+                            return;
+                        };
+                        let resolved = resolve_track_uri(&sp, &job.uri).await;
+                        if job.cache.open(&resolved).is_none() {
+                            let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
+                        }
+                        drop(permit);
+                        if let Ok(mut guard) = job.prefetching.lock() {
+                            guard.remove(&job.uri);
+                        }
+                    });
+                }
+            });
         });
         Self {
             output: None,
@@ -1843,16 +1842,20 @@ impl Engine {
 
     fn run_active(&mut self, duration_ms: u64) {
         let mut warmed = false;
+        let mut next_cmd: Option<PlayerCommand> = None;
         loop {
             // Drain pending commands.
             loop {
-                let cmd = match self.rx.try_recv() {
-                    Ok(cmd) => cmd,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        self.fade_player();
-                        return;
-                    }
+                let cmd = match next_cmd.take() {
+                    Some(cmd) => cmd,
+                    None => match self.rx.try_recv() {
+                        Ok(cmd) => cmd,
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            self.fade_player();
+                            return;
+                        }
+                    },
                 };
                 match cmd {
                     PlayerCommand::SetPaused(paused) => {
@@ -2045,7 +2048,21 @@ impl Engine {
             if changed {
                 self.publish();
             }
-            std::thread::sleep(Duration::from_millis(25));
+            let wait = if self.state.paused {
+                Duration::from_millis(250)
+            } else if !self.dj_levels.is_empty() {
+                Duration::from_millis(33)
+            } else {
+                Duration::from_millis(100)
+            };
+            match self.rx.recv_timeout(wait) {
+                Ok(cmd) => next_cmd = Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.fade_player();
+                    return;
+                }
+            }
         }
     }
 

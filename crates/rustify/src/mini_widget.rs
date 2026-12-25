@@ -325,7 +325,10 @@ impl MiniWidget {
             // === Row 1: Compact Status Bar ===
             let status_y = screen.top() + 11.0;
             {
-                let moving = playing && !ui.ctx.theme.reduce_motion && !desk.extra.eco;
+                let moving = playing
+                    && ui.ctx.input.focused
+                    && !ui.ctx.theme.reduce_motion
+                    && !desk.extra.eco;
                 let time = (ui.ctx.time % 3600.0) as f32;
                 let mut p = ui.painter();
                 for i in 0..4 {
@@ -804,14 +807,9 @@ impl MiniWidget {
         } else if self.leave_at.is_some() {
             ctx.request_repaint_after(Duration::from_millis(40));
         } else if playing {
-            let delay = if desk.extra.eco || ctx.theme.reduce_motion {
-                250
-            } else {
-                66
-            };
-            ctx.request_repaint_after(Duration::from_millis(delay));
+            ctx.request_repaint_after(Duration::from_millis(250));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(500));
+            ctx.request_repaint_after(Duration::from_millis(1500));
         }
 
         action

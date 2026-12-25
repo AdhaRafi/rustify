@@ -327,6 +327,8 @@ pub struct Extras {
     pub custom_css: bool,
     #[serde(default)]
     pub theme: theme_studio::ThemePrefs,
+    #[serde(default)]
+    pub stage_style: blackhole_stage::StageStylePrefs,
     #[serde(default = "default_true")]
     pub mini_on_minimize: bool,
     #[serde(default)]
@@ -541,6 +543,16 @@ pub struct View {
     pub connect_active: Option<connect::DeviceView>,
     pub connect_prev_active: Option<connect::DeviceView>,
     pub connect_switch_at: f64,
+    pub trim_at: Option<f64>,
+    pub last_trim_at: f64,
+    pub last_gentle_trim_at: f64,
+    pub first_tick_at: Option<f64>,
+    pub startup_trim_stage: u8,
+    pub was_audio_loading: bool,
+    pub trim_track_uri: String,
+    pub pos_synced_ms: u64,
+    pub pos_synced_at: f64,
+    pub pos_synced_uri: String,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]

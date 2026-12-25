@@ -23,14 +23,14 @@ pub fn ink_color() -> Color {
     css::active().ink.unwrap_or(INK)
 }
 pub fn glow(ctx: &mut Context) -> ImageId {
-    let mut pixels = Vec::with_capacity(256 * 256 * 4);
-    for i in 0..65536 {
-        let x = (i % 256) as f32 / 127.5 - 1.;
-        let y = (i / 256) as f32 / 127.5 - 1.;
+    let mut pixels = Vec::with_capacity(64 * 64 * 4);
+    for i in 0..(64 * 64) {
+        let x = (i % 64) as f32 / 31.5 - 1.;
+        let y = (i / 64) as f32 / 31.5 - 1.;
         let a = (1. - x * x - y * y).max(0.).powi(3);
         pixels.extend_from_slice(&[255, 255, 255, (255. * a) as u8])
     }
-    ctx.add_image(256, 256, pixels)
+    ctx.add_image(64, 64, pixels)
 }
 pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
     let s = ctx.screen;
@@ -796,7 +796,7 @@ struct ImageEntry {
     blur: ImageId,
 }
 // Base RGBA surfaces, before GPU mipmaps. Keep visible covers through transitions.
-const ART_BUDGET: usize = 48 * 1024 * 1024;
+const ART_BUDGET: usize = 10 * 1024 * 1024;
 const MAX_PENDING_ART: usize = 24;
 
 #[derive(Default)]
@@ -808,6 +808,7 @@ pub struct Art {
     wall: Option<ImageId>,
     previous: Option<ImageId>,
     since: f64,
+    evicted: bool,
 }
 impl Art {
     fn reserve(&mut self, url: &str, now: f64, avatar: bool) -> bool {
@@ -872,8 +873,11 @@ impl Art {
         self.pending.retain(|u| keep_urls.contains(u.as_str()));
         self.images.shrink_to_fit();
     }
+    pub fn take_evicted(&mut self) -> bool {
+        std::mem::take(&mut self.evicted)
+    }
     pub fn trim(&mut self, ctx: &mut Context) {
-        while self.bytes > ART_BUDGET || self.images.len() > 160 {
+        while self.bytes > ART_BUDGET || self.images.len() > 48 {
             let Some(key) = self
                 .images
                 .iter()
@@ -891,6 +895,7 @@ impl Art {
             self.bytes -= e.bytes;
             ctx.remove_image(e.id);
             ctx.remove_image(e.blur);
+            self.evicted = true;
         }
     }
     pub fn insert(
@@ -1038,7 +1043,7 @@ impl Desk {
         if !ui.clip.intersects(&area) || area.width() < 2. || area.height() < 2. {
             return;
         }
-        let url = art.pick(if area.width() > 230. { 640 } else { 250 });
+        let url = art.pick(if area.width() > 340. { 520 } else { 300 });
         let loaded = url.and_then(|url| self.art.lookup(ui.ctx, &self.jobs, url));
         let alpha = if ui.ctx.theme.reduce_motion {
             1.
@@ -1094,10 +1099,10 @@ impl Desk {
             Corner::Radius((a.width() * 0.17).min(42.))
         };
         let big = a.width() > 90.;
-        let url = art.pick(if a.width() > 230. {
+        let url = art.pick(if a.width() > 340. {
             520
         } else if big {
-            250
+            300
         } else {
             80
         });
@@ -1202,10 +1207,10 @@ impl Desk {
         } else {
             Corner::Radius((a.width() * 0.17).min(42.))
         };
-        let target_url = art.pick(if a.width() > 230. {
+        let target_url = art.pick(if a.width() > 340. {
             520
         } else if a.width() > 90. {
-            250
+            300
         } else {
             80
         });
